@@ -248,4 +248,144 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       store.close();
     }
   });
+
+  test("sanitizes untrusted caller-supplied diffHunks on /api/ingest (sensitive, secret, binary, oversized)", async () => {
+    const store = new TraceStore(":memory:");
+    const srv = startHttpServer({
+      store,
+      bus: new TraceBus(),
+      port: 0,
+      host: "127.0.0.1",
+      authToken: "probe-token",
+    });
+
+    const secretToken = "ghp_" + "Z".repeat(36);
+
+    try {
+      // 1. Sensitive filename (id_rsa_backup / service-credentials.json)
+      for (const sensitivePath of ["id_rsa_backup", "service-credentials.json"]) {
+        const res = await fetch(`${srv.url}/api/ingest`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer probe-token",
+          },
+          body: JSON.stringify({
+            event: {
+              type: "file_edit",
+              source: "probe",
+              payload: {
+                path: sensitivePath,
+                diffHunks: [
+                  {
+                    oldStart: 0,
+                    oldLines: 0,
+                    newStart: 1,
+                    newLines: 1,
+                    header: "@@ -0,0 +1,1 @@",
+                    lines: [{ kind: "add", text: secretToken }],
+                  },
+                ],
+                additions: 1,
+                deletions: 0,
+              },
+            },
+          }),
+        });
+        expect(res.status).toBe(200);
+        const { sessionId, eventId } = (await res.json()) as {
+          sessionId: string;
+          eventId: string;
+        };
+        const detail = await (
+          await fetch(`${srv.url}/api/sessions/${sessionId}/events/${eventId}`, {
+            headers: { authorization: "Bearer probe-token" },
+          })
+        ).json();
+        expect(JSON.stringify(detail)).not.toContain(secretToken);
+        expect(detail.payload.diffHunks).toEqual([]);
+        expect(detail.payload.skippedReason).toBe("sensitive");
+      }
+
+      // 2. Normal file with embedded secret in caller-supplied diffHunks -> redacted
+      const secretRes = await fetch(`${srv.url}/api/ingest`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer probe-token",
+        },
+        body: JSON.stringify({
+          event: {
+            type: "file_edit",
+            source: "probe",
+            payload: {
+              path: "src/config.ts",
+              diffHunks: [
+                {
+                  oldStart: 0,
+                  oldLines: 0,
+                  newStart: 1,
+                  newLines: 1,
+                  header: "@@ -0,0 +1,1 @@",
+                  lines: [{ kind: "add", text: `const t = "${secretToken}";` }],
+                },
+              ],
+              additions: 1,
+              deletions: 0,
+            },
+          },
+        }),
+      });
+      const secretBody = (await secretRes.json()) as { sessionId: string; eventId: string };
+      const secretDetail = await (
+        await fetch(
+          `${srv.url}/api/sessions/${secretBody.sessionId}/events/${secretBody.eventId}`,
+          { headers: { authorization: "Bearer probe-token" } },
+        )
+      ).json();
+      expect(JSON.stringify(secretDetail)).not.toContain(secretToken);
+      expect(secretDetail.payload.redacted).toBe(true);
+
+      // 3. Oversized caller-supplied diffHunks (> 512 KB) -> stripped
+      const bigRes = await fetch(`${srv.url}/api/ingest`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer probe-token",
+        },
+        body: JSON.stringify({
+          event: {
+            type: "file_edit",
+            source: "probe",
+            payload: {
+              path: "src/oversized.ts",
+              diffHunks: [
+                {
+                  oldStart: 0,
+                  oldLines: 0,
+                  newStart: 1,
+                  newLines: 1,
+                  header: "@@ -0,0 +1,1 @@",
+                  lines: [{ kind: "add", text: "x".repeat(512 * 1024 + 10) }],
+                },
+              ],
+              additions: 1,
+              deletions: 0,
+            },
+          },
+        }),
+      });
+      const bigBody = (await bigRes.json()) as { sessionId: string; eventId: string };
+      const bigDetail = await (
+        await fetch(`${srv.url}/api/sessions/${bigBody.sessionId}/events/${bigBody.eventId}`, {
+          headers: { authorization: "Bearer probe-token" },
+        })
+      ).json();
+      expect(bigDetail.payload.diffHunks).toEqual([]);
+      expect(bigDetail.payload.skippedReason).toBe("too_large");
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
 });

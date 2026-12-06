@@ -3,6 +3,8 @@ import { existsSync } from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { computeStructuredDiff } from "../capture/diff";
 import {
+  MAX_CAPTURE_BYTES,
+  isBinaryContent,
   isSensitivePath,
   redactSecrets,
   sanitizeUnknown,
@@ -158,19 +160,84 @@ function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
       }
 
       const sensitive = isSensitivePath(path);
+      if (sensitive) {
+        const payload: FileEditPayload = {
+          path,
+          changeType: (raw.payload.changeType as FileEditPayload["changeType"]) ?? "modify",
+          summary: raw.payload.summary ? redactSecrets(String(raw.payload.summary)) : undefined,
+          diffHunks: [],
+          additions: 0,
+          deletions: 0,
+          redacted: true,
+          skippedReason: "sensitive",
+          contentHash:
+            typeof raw.payload.contentHash === "string" ? raw.payload.contentHash : undefined,
+        };
+        return { ...base, type: "file_edit", payload };
+      }
+
+      const rawHunks = Array.isArray(raw.payload.diffHunks)
+        ? (raw.payload.diffHunks as FileEditPayload["diffHunks"])
+        : [];
+      let totalBytes = 0;
+      let hasBinary = false;
+      let anyRedacted = Boolean(raw.payload.redacted);
+      let additions = 0;
+      let deletions = 0;
+      const sanitizedHunks: FileEditPayload["diffHunks"] = [];
+
+      for (const hunk of rawHunks) {
+        const rawLines = Array.isArray(hunk?.lines) ? hunk.lines : [];
+        const cleanLines: FileEditPayload["diffHunks"][number]["lines"] = [];
+        for (const line of rawLines) {
+          const text = typeof line?.text === "string" ? line.text : "";
+          totalBytes += Buffer.byteLength(text, "utf8");
+          if (totalBytes > MAX_CAPTURE_BYTES) break;
+          if (isBinaryContent(text)) {
+            hasBinary = true;
+            break;
+          }
+          const cleaned = redactSecrets(text);
+          if (cleaned !== text) anyRedacted = true;
+          const kind =
+            line.kind === "add" || line.kind === "del" || line.kind === "context"
+              ? line.kind
+              : "context";
+          if (kind === "add") additions++;
+          else if (kind === "del") deletions++;
+          cleanLines.push({
+            kind,
+            text: cleaned,
+            oldLine: typeof line.oldLine === "number" ? line.oldLine : null,
+            newLine: typeof line.newLine === "number" ? line.newLine : null,
+          });
+        }
+        if (totalBytes > MAX_CAPTURE_BYTES || hasBinary) break;
+        sanitizedHunks.push({
+          oldStart: Number(hunk?.oldStart ?? 0),
+          oldLines: Number(hunk?.oldLines ?? 0),
+          newStart: Number(hunk?.newStart ?? 0),
+          newLines: Number(hunk?.newLines ?? 0),
+          header: redactSecrets(String(hunk?.header ?? "")),
+          lines: cleanLines,
+        });
+      }
+
+      const skippedReason: FileEditPayload["skippedReason"] = hasBinary
+        ? "binary"
+        : totalBytes > MAX_CAPTURE_BYTES
+          ? "too_large"
+          : (raw.payload.skippedReason as FileEditPayload["skippedReason"]);
+
       const payload: FileEditPayload = {
         path,
         changeType: (raw.payload.changeType as FileEditPayload["changeType"]) ?? "modify",
         summary: raw.payload.summary ? redactSecrets(String(raw.payload.summary)) : undefined,
-        diffHunks: sensitive
-          ? []
-          : ((raw.payload.diffHunks as FileEditPayload["diffHunks"]) ?? []),
-        additions: sensitive ? 0 : Number(raw.payload.additions ?? 0),
-        deletions: sensitive ? 0 : Number(raw.payload.deletions ?? 0),
-        redacted: sensitive || Boolean(raw.payload.redacted),
-        skippedReason: sensitive
-          ? "sensitive"
-          : (raw.payload.skippedReason as FileEditPayload["skippedReason"]),
+        diffHunks: skippedReason ? [] : sanitizedHunks,
+        additions: skippedReason ? 0 : rawHunks.length > 0 ? additions : Number(raw.payload.additions ?? 0),
+        deletions: skippedReason ? 0 : rawHunks.length > 0 ? deletions : Number(raw.payload.deletions ?? 0),
+        redacted: anyRedacted,
+        skippedReason,
         contentHash:
           typeof raw.payload.contentHash === "string" ? raw.payload.contentHash : undefined,
       };

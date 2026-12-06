@@ -107,6 +107,8 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
   };
   let sessionRegistered = false;
   const pendingTools = new Map<string, PendingTool>();
+  const MAX_QUEUE_DEPTH = 200;
+  let pendingQueueCount = 0;
   let queue: Promise<void> = Promise.resolve();
 
   function headers(): Record<string, string> {
@@ -116,6 +118,8 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
   }
 
   function enqueue(path: string, body: unknown): void {
+    if (pendingQueueCount >= MAX_QUEUE_DEPTH) return;
+    pendingQueueCount++;
     queue = queue
       .then(async () => {
         const controller = new AbortController();
@@ -131,9 +135,12 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
           // Never interrupt or fail Pi if the visualizer server is offline
         } finally {
           clearTimeout(timer);
+          pendingQueueCount = Math.max(0, pendingQueueCount - 1);
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        pendingQueueCount = Math.max(0, pendingQueueCount - 1);
+      });
   }
 
   function emitEvent(event: Record<string, unknown>): void {

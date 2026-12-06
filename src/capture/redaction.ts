@@ -9,9 +9,10 @@ const SENSITIVE_BASENAME_PATTERNS: RegExp[] = [
   /\.key$/i,
   /\.p12$/i,
   /\.pfx$/i,
-  /^id_rsa(\..+)?$/i,
-  /^id_ed25519(\..+)?$/i,
+  /^id_rsa/i,
+  /^id_ed25519/i,
   /secret/i,
+  /credentials/i,
 ];
 
 const SECRET_VALUE_PATTERNS: Array<{ regex: RegExp; replacement: string }> = [
@@ -51,11 +52,9 @@ export function isSensitivePath(filePath: string): boolean {
 
 export function isBinaryContent(content: string | Uint8Array): boolean {
   if (typeof content === "string") {
-    const sample = content.length > 8192 ? content.slice(0, 8192) : content;
-    return sample.includes("\u0000");
+    return content.includes("\u0000");
   }
-  const limit = Math.min(content.byteLength, 8192);
-  for (let i = 0; i < limit; i++) {
+  for (let i = 0; i < content.byteLength; i++) {
     if (content[i] === 0) return true;
   }
   return false;
@@ -83,7 +82,7 @@ export function sanitizeUnknown(value: unknown, depth = 0): unknown {
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = sanitizeUnknown(entry, depth + 1);
+      out[redactSecrets(key)] = sanitizeUnknown(entry, depth + 1);
     }
     return out;
   }

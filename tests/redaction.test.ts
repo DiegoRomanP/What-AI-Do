@@ -69,4 +69,15 @@ describe("redaction", () => {
     expect(truncated.detail.length).toBeLessThanOrEqual(MAX_THOUGHT_DETAIL);
     expect(MAX_CAPTURE_BYTES).toBe(512 * 1024);
   });
+
+  test("detects late NUL bytes, sensitive credential/key variants, and redacts secret object keys", () => {
+    expect(isBinaryContent("x".repeat(9000) + "\u0000")).toBe(true);
+    expect(isSensitivePath("id_rsa_backup")).toBe(true);
+    expect(isSensitivePath("id_ed25519_work")).toBe(true);
+    expect(isSensitivePath("config/service-credentials.json")).toBe(true);
+
+    const token = "ghp_" + "A".repeat(36);
+    const cleaned = sanitizeUnknown({ [token]: "ordinary" });
+    expect(JSON.stringify(cleaned)).not.toContain(token);
+  });
 });
