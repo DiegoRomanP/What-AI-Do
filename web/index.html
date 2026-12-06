@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>mcp-what-ai-do · Agent Trace Graph</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="toolbar" role="banner">
+        <div class="toolbar-group brand-group">
+          <span class="brand-mark" aria-hidden="true">✎</span>
+          <span class="brand-title">what-ai-do</span>
+          <span id="live-pill" class="live-pill" title="SSE connection status">
+            <span class="live-dot"></span>
+            <span id="live-label">Connecting</span>
+          </span>
+        </div>
+
+        <div class="toolbar-group session-group">
+          <label class="sr-only" for="session-select">Session</label>
+          <select id="session-select" class="select-control" aria-label="Select trace session"></select>
+        </div>
+
+        <div class="toolbar-group filter-group" id="filter-chips" role="group" aria-label="Filter node types">
+          <button class="chip active" data-filter="all" type="button">All</button>
+          <button class="chip" data-filter="thought" type="button">Thoughts</button>
+          <button class="chip" data-filter="explore" type="button">Explore</button>
+          <button class="chip" data-filter="file_read" type="button">Reads</button>
+          <button class="chip" data-filter="file_edit" type="button">Edits</button>
+          <button class="chip" data-filter="command" type="button">Commands</button>
+        </div>
+
+        <div class="toolbar-group controls-group">
+          <label class="sr-only" for="layout-select">Layout</label>
+          <select id="layout-select" class="select-control compact" aria-label="Graph layout">
+            <option value="wrapped">Wrapped</option>
+            <option value="horizontal">Horizontal</option>
+            <option value="vertical">Vertical</option>
+          </select>
+
+          <div class="zoom-group">
+            <button id="zoom-out" class="icon-btn" type="button" title="Zoom out">−</button>
+            <span id="zoom-label" class="zoom-label">100%</span>
+            <button id="zoom-in" class="icon-btn" type="button" title="Zoom in">+</button>
+            <button id="zoom-fit" class="icon-btn" type="button" title="Fit to screen (F)">Fit</button>
+          </div>
+
+          <button id="export-btn" class="primary-btn" type="button">Export .excalidraw</button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section id="canvas-stage" class="canvas-stage" aria-label="Interactive agent trace graph">
+          <svg id="graph-svg" class="graph-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+          <div id="empty-state" class="empty-state hidden">
+            <div class="empty-card">
+              <div class="empty-sketch">✎</div>
+              <h2>Waiting for agent trace…</h2>
+              <p>
+                Connect Pi with <code>pi -e ./adapters/pi-bridge.ts</code> or any MCP client to
+                <code>/mcp</code>. Nodes, folders, thoughts, and red/green diffs will sketch live here.
+              </p>
+            </div>
+          </div>
+          <div id="stats-bar" class="stats-bar"></div>
+        </section>
+
+        <aside id="inspector" class="inspector hidden" aria-label="Node detail inspector">
+          <div class="inspector-header">
+            <div class="inspector-title-wrap">
+              <div class="inspector-badges" id="inspector-badges"></div>
+              <h2 id="inspector-title" class="inspector-title"></h2>
+              <p id="inspector-meta" class="inspector-meta"></p>
+            </div>
+            <div class="inspector-nav">
+              <button id="prev-node-btn" class="icon-btn" type="button" title="Previous step (←)">←</button>
+              <button id="next-node-btn" class="icon-btn" type="button" title="Next step (→)">→</button>
+              <button id="close-inspector-btn" class="icon-btn" type="button" title="Close (Esc)">✕</button>
+            </div>
+          </div>
+          <div id="inspector-tabs" class="inspector-tabs hidden"></div>
+          <div id="inspector-body" class="inspector-body"></div>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
