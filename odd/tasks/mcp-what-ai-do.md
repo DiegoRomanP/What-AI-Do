@@ -12,9 +12,9 @@ Plan: `docs/superpowers/plans/2026-12-05-mcp-what-ai-do.md`
 
 ## Tasks
 - [x] T1 (S1, S3, S5) [inline] (`15725d8`) — Scaffold Bun project, canonical types, 2-layer secret redaction & Myers red/green diff engine
-- [~] T2 (S3, S4) [inline] — Implement `bun:sqlite` TraceStore (WAL) & live TraceBus pub/sub
-- [ ] T3 (S1, S4) [inline] — Implement intelligent graph compiler (phases, dedup, causal edges, layout) & `.excalidraw` v2 exporter
-- [ ] T4 (S2, S3, S5) [inline] — Implement Streamable HTTP `/mcp` + `--stdio` MCP server, Bearer/cookie auth guard & `/api/ingest` + SSE API
+- [x] T2 (S3, S4) [inline] (`aa57a7a`) — Implement `bun:sqlite` TraceStore (WAL) & live TraceBus pub/sub
+- [x] T3 (S1, S4) [inline] — Implement intelligent graph compiler (phases, dedup, causal edges, layout) & `.excalidraw` v2 exporter
+- [~] T4 (S2, S3, S5) [inline] — Implement Streamable HTTP `/mcp` + `--stdio` MCP server, Bearer/cookie auth guard & `/api/ingest` + SSE API
 - [ ] T5 (S2, S4, S5) [inline] — Implement passive read-only `adapters/pi-bridge.ts` (fire-and-forget), `adapters/hook-cli.ts` (Claude/Codex) & workspace watcher
 - [ ] T6 (S1, S5) [inline] — Build interactive Rough.js SVG Excalidraw-style web viewer, red/green diff Inspector Drawer & replay scrubber
 - [ ] T7 (S2, S6) [inline] — Add `cloudflared` tunnel runner, sandbox setup, multi-client docs & live end-to-end Pi + tunnel verification
