@@ -11,8 +11,8 @@ Plan: `docs/superpowers/plans/2026-12-05-mcp-what-ai-do.md`
 - S6: "Para que vayas probando el mcp levanta temparalmente el servicio con cloudflare tunnel, y vas probando" / "vas a intarlarlo en un sandbox, vas a probarlo con pi y luego vas a probar como funciona".
 
 ## Tasks
-- [ ] T1 (S1, S3, S5) [inline] — Scaffold Bun project, canonical types, 2-layer secret redaction & Myers red/green diff engine
-- [ ] T2 (S3, S4) [inline] — Implement `bun:sqlite` TraceStore (WAL) & live TraceBus pub/sub
+- [x] T1 (S1, S3, S5) [inline] (`15725d8`) — Scaffold Bun project, canonical types, 2-layer secret redaction & Myers red/green diff engine
+- [~] T2 (S3, S4) [inline] — Implement `bun:sqlite` TraceStore (WAL) & live TraceBus pub/sub
 - [ ] T3 (S1, S4) [inline] — Implement intelligent graph compiler (phases, dedup, causal edges, layout) & `.excalidraw` v2 exporter
 - [ ] T4 (S2, S3, S5) [inline] — Implement Streamable HTTP `/mcp` + `--stdio` MCP server, Bearer/cookie auth guard & `/api/ingest` + SSE API
 - [ ] T5 (S2, S4, S5) [inline] — Implement passive read-only `adapters/pi-bridge.ts` (fire-and-forget), `adapters/hook-cli.ts` (Claude/Codex) & workspace watcher
