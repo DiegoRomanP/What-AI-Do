@@ -1,0 +1,251 @@
+import { describe, expect, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { startHttpServer } from "../src/server/http";
+import { TraceBus } from "../src/store/bus";
+import { TraceStore } from "../src/store/sqlite";
+
+describe("MCP Server, Auth & Ingest/SSE API", () => {
+  test("ingests events over REST, compiles graph, exports excalidraw, and streams SSE", async () => {
+    const store = new TraceStore(":memory:");
+    const bus = new TraceBus();
+    const srv = startHttpServer({
+      store,
+      bus,
+      port: 0,
+      host: "127.0.0.1",
+    });
+
+    try {
+      const base = srv.url;
+
+      const healthRes = await fetch(`${base}/health`);
+      expect(healthRes.status).toBe(200);
+      const health = (await healthRes.json()) as { ok: boolean; authRequired: boolean };
+      expect(health.ok).toBe(true);
+      expect(health.authRequired).toBe(false);
+
+      const createRes = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: "HTTP test session",
+          agentName: "pi",
+          model: "claude-sonnet",
+          source: "pi-bridge",
+        }),
+      });
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as { id: string; viewerUrl: string };
+      expect(created.id).toBeTruthy();
+
+      // Open SSE stream before ingesting an event
+      const sseController = new AbortController();
+      const sseRes = await fetch(`${base}/api/sessions/${created.id}/stream`, {
+        signal: sseController.signal,
+      });
+      expect(sseRes.status).toBe(200);
+      expect(sseRes.headers.get("content-type")).toContain("text/event-stream");
+      const reader = sseRes.body!.getReader();
+
+      const ingestRes = await fetch(`${base}/api/ingest`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sessionId: created.id,
+          event: {
+            type: "file_edit",
+            source: "pi-bridge",
+            toolCallId: "tc-edit-1",
+            payload: {
+              path: "src/hello.ts",
+              before: "export const x = 1;\n",
+              after: "export const x = 2;\nexport const y = 3;\n",
+              summary: "Bump x and add y",
+            },
+          },
+        }),
+      });
+      expect(ingestRes.status).toBe(200);
+      const ingested = (await ingestRes.json()) as { eventId: string; seq: number };
+      expect(ingested.seq).toBe(2);
+
+      // Verify SSE delivered at least one event frame
+      const decoder = new TextDecoder();
+      let sseChunk = "";
+      for (let i = 0; i < 4; i++) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        sseChunk += decoder.decode(value, { stream: true });
+        if (sseChunk.includes("event: trace")) break;
+      }
+      sseController.abort();
+      expect(sseChunk).toContain("event: trace");
+      expect(sseChunk).toContain("src/hello.ts");
+
+      // Check compiled graph
+      const graphRes = await fetch(`${base}/api/sessions/${created.id}/graph?layout=wrapped`);
+      expect(graphRes.status).toBe(200);
+      const graph = (await graphRes.json()) as {
+        nodes: Array<{ id: string; type: string; stats?: { additions?: number; deletions?: number } }>;
+      };
+      const editNode = graph.nodes.find((n) => n.type === "file_edit");
+      expect(editNode?.stats?.additions).toBe(2);
+      expect(editNode?.stats?.deletions).toBe(1);
+
+      // Check event detail includes red/green diffHunks
+      const evRes = await fetch(`${base}/api/sessions/${created.id}/events/${ingested.eventId}`);
+      expect(evRes.status).toBe(200);
+      const evDetail = (await evRes.json()) as { payload: { diffHunks: Array<{ lines: unknown[] }> } };
+      expect(evDetail.payload.diffHunks.length).toBe(1);
+
+      // Check .excalidraw export
+      const exRes = await fetch(`${base}/api/sessions/${created.id}/export.excalidraw`);
+      expect(exRes.status).toBe(200);
+      const exDoc = (await exRes.json()) as { type: string; version: number; elements: unknown[] };
+      expect(exDoc.type).toBe("excalidraw");
+      expect(exDoc.version).toBe(2);
+      expect(exDoc.elements.length).toBeGreaterThan(0);
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("enforces Bearer token and cookie auth on /mcp, /api/*, and UI when authToken is configured", async () => {
+    const store = new TraceStore(":memory:");
+    const bus = new TraceBus();
+    const token = "secret-test-token-123";
+    const srv = startHttpServer({
+      store,
+      bus,
+      port: 0,
+      host: "127.0.0.1",
+      authToken: token,
+    });
+
+    try {
+      const base = srv.url;
+
+      // /health stays unauthenticated
+      expect((await fetch(`${base}/health`)).status).toBe(200);
+
+      // Unauthenticated requests are rejected with 401
+      expect((await fetch(`${base}/api/sessions`)).status).toBe(401);
+      expect((await fetch(`${base}/`)).status).toBe(401);
+      expect(
+        (
+          await fetch(`${base}/mcp`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: "{}",
+          })
+        ).status,
+      ).toBe(401);
+
+      // Bearer token grants access to API
+      const authed = await fetch(`${base}/api/sessions`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(authed.status).toBe(200);
+
+      // Visiting /?token=... redirects to / and sets HttpOnly cookie
+      const loginRes = await fetch(`${base}/?token=${token}`, { redirect: "manual" });
+      expect(loginRes.status).toBe(302);
+      const setCookie = loginRes.headers.get("set-cookie") ?? "";
+      expect(setCookie).toContain("what_ai_do_token=");
+      expect(setCookie).toContain("HttpOnly");
+
+      // Sending the cookie grants access to /api/sessions
+      const cookieHeader = setCookie.split(";")[0];
+      const withCookie = await fetch(`${base}/api/sessions`, {
+        headers: { cookie: cookieHeader },
+      });
+      expect(withCookie.status).toBe(200);
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("exposes strictly passive MCP tools over Streamable HTTP /mcp and records trace end-to-end", async () => {
+    const store = new TraceStore(":memory:");
+    const bus = new TraceBus();
+    const token = "mcp-streamable-token";
+    const srv = startHttpServer({
+      store,
+      bus,
+      port: 0,
+      host: "127.0.0.1",
+      authToken: token,
+    });
+
+    try {
+      const transport = new StreamableHTTPClientTransport(new URL(`${srv.url}/mcp`), {
+        requestInit: {
+          headers: { authorization: `Bearer ${token}` },
+        },
+      });
+      const client = new Client({ name: "test-mcp-client", version: "1.0.0" });
+      await client.connect(transport);
+
+      const { tools } = await client.listTools();
+      const toolNames = tools.map((t) => t.name).sort();
+      expect(toolNames).toEqual([
+        "end_session",
+        "get_session_graph",
+        "log_command",
+        "log_explore",
+        "log_file_edit",
+        "log_file_read",
+        "log_thought",
+        "log_tool_call",
+        "start_session",
+      ]);
+
+      const startResult = await client.callTool({
+        name: "start_session",
+        arguments: { title: "MCP Client Session", agentName: "pi", model: "test-model" },
+      });
+      const startText = (startResult.content as Array<{ type: string; text: string }>)[0].text;
+      const startJson = JSON.parse(startText) as { sessionId: string; viewerUrl: string };
+      expect(startJson.sessionId).toBeTruthy();
+
+      await client.callTool({
+        name: "log_thought",
+        arguments: {
+          sessionId: startJson.sessionId,
+          summary: "Checking architecture",
+          detail: "Reading files before editing.",
+        },
+      });
+
+      await client.callTool({
+        name: "log_file_edit",
+        arguments: {
+          sessionId: startJson.sessionId,
+          path: "src/demo.ts",
+          before: "export const a = 1;\n",
+          after: "export const a = 2;\n",
+        },
+      });
+
+      const graphResult = await client.callTool({
+        name: "get_session_graph",
+        arguments: { sessionId: startJson.sessionId },
+      });
+      const graphJson = JSON.parse(
+        (graphResult.content as Array<{ type: string; text: string }>)[0].text,
+      ) as { summary: { filesEdited: number; totalAdditions: number; totalDeletions: number } };
+
+      expect(graphJson.summary.filesEdited).toBe(1);
+      expect(graphJson.summary.totalAdditions).toBe(1);
+      expect(graphJson.summary.totalDeletions).toBe(1);
+
+      await client.close();
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+});

@@ -1,0 +1,629 @@
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { existsSync } from "node:fs";
+import { extname, join, resolve } from "node:path";
+import { computeStructuredDiff } from "../capture/diff";
+import {
+  isSensitivePath,
+  redactSecrets,
+  sanitizeUnknown,
+  truncateThought,
+} from "../capture/redaction";
+import { compileGraph } from "../graph/compiler";
+import { exportToExcalidraw } from "../graph/excalidraw";
+import type {
+  CommandPayload,
+  EventSource,
+  EventType,
+  ExplorePayload,
+  FileEditPayload,
+  FileReadPayload,
+  LayoutMode,
+  SessionEndPayload,
+  ThoughtPayload,
+  ToolCallPayload,
+  TraceEventInput,
+} from "../graph/types";
+import type { TraceBus } from "../store/bus";
+import type { TraceStore } from "../store/sqlite";
+import {
+  buildAuthCookieHeader,
+  constantTimeEquals,
+  isAuthorizedRequest,
+} from "./auth";
+import { createMcpServer } from "./mcp";
+
+export interface HttpServerOptions {
+  store: TraceStore;
+  bus: TraceBus;
+  port: number;
+  host?: string;
+  authToken?: string;
+  publicUrl?: string;
+  webDistDir?: string;
+}
+
+export interface RunningHttpServer {
+  server: ReturnType<typeof Bun.serve>;
+  url: string;
+  port: number;
+  stop: () => void;
+}
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+};
+
+const FALLBACK_HTML = `<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>mcp-what-ai-do</title></head>
+<body style="font-family:system-ui,sans-serif;padding:2rem;background:#faf9f6;color:#1e293b">
+<h1>mcp-what-ai-do</h1>
+<p>Web bundle not built yet. Run <code>bun run build:web</code> and refresh.</p>
+</body>
+</html>`;
+
+interface RawIngestEvent {
+  type: EventType;
+  source?: EventSource;
+  turnIndex?: number;
+  toolCallId?: string;
+  parentToolCallId?: string;
+  timestamp?: number;
+  durationMs?: number;
+  payload: Record<string, unknown>;
+}
+
+function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
+  const source: EventSource = raw.source ?? "pi-bridge";
+  const base = {
+    source,
+    turnIndex: raw.turnIndex,
+    toolCallId: raw.toolCallId,
+    parentToolCallId: raw.parentToolCallId,
+    timestamp: raw.timestamp,
+    durationMs: raw.durationMs,
+  };
+
+  switch (raw.type) {
+    case "thought": {
+      const rawSummary = String(raw.payload.summary ?? "");
+      const rawDetail = String(raw.payload.detail ?? rawSummary);
+      const bounded = truncateThought(rawDetail);
+      const payload: ThoughtPayload = {
+        summary: rawSummary ? truncateThought(rawSummary).summary : bounded.summary,
+        detail: bounded.detail,
+        kind: (raw.payload.kind as ThoughtPayload["kind"]) ?? "thinking",
+      };
+      return { ...base, type: "thought", payload };
+    }
+    case "explore": {
+      const entries = Array.isArray(raw.payload.entries)
+        ? raw.payload.entries.slice(0, 200).map((e) => redactSecrets(String(e)))
+        : [];
+      const payload: ExplorePayload = {
+        path: String(raw.payload.path ?? "."),
+        action: (raw.payload.action as ExplorePayload["action"]) ?? "list",
+        pattern: raw.payload.pattern ? redactSecrets(String(raw.payload.pattern)) : undefined,
+        entries,
+        totalCount:
+          typeof raw.payload.totalCount === "number" ? raw.payload.totalCount : entries.length,
+      };
+      return { ...base, type: "explore", payload };
+    }
+    case "file_read": {
+      const path = String(raw.payload.path ?? "");
+      const sensitive = isSensitivePath(path);
+      const preview =
+        !sensitive && typeof raw.payload.preview === "string"
+          ? redactSecrets(raw.payload.preview).slice(0, 1200)
+          : undefined;
+      const payload: FileReadPayload = {
+        path,
+        lineStart: typeof raw.payload.lineStart === "number" ? raw.payload.lineStart : undefined,
+        lineEnd: typeof raw.payload.lineEnd === "number" ? raw.payload.lineEnd : undefined,
+        preview,
+        byteSize: typeof raw.payload.byteSize === "number" ? raw.payload.byteSize : undefined,
+        redacted: sensitive || Boolean(raw.payload.redacted),
+      };
+      return { ...base, type: "file_read", payload };
+    }
+    case "file_edit": {
+      const path = String(raw.payload.path ?? "");
+      const hasRawBeforeAfter =
+        raw.payload.before !== undefined || raw.payload.after !== undefined;
+      if (hasRawBeforeAfter) {
+        const before =
+          typeof raw.payload.before === "string" ? raw.payload.before : undefined;
+        const after =
+          typeof raw.payload.after === "string" ? raw.payload.after : undefined;
+        const diff = computeStructuredDiff(before, after, path);
+        const payload: FileEditPayload = {
+          path,
+          changeType: diff.changeType,
+          summary: raw.payload.summary ? redactSecrets(String(raw.payload.summary)) : undefined,
+          diffHunks: diff.diffHunks,
+          additions: diff.additions,
+          deletions: diff.deletions,
+          redacted: diff.redacted,
+          skippedReason: diff.skippedReason,
+          contentHash: diff.contentHash,
+        };
+        return { ...base, type: "file_edit", payload };
+      }
+
+      const sensitive = isSensitivePath(path);
+      const payload: FileEditPayload = {
+        path,
+        changeType: (raw.payload.changeType as FileEditPayload["changeType"]) ?? "modify",
+        summary: raw.payload.summary ? redactSecrets(String(raw.payload.summary)) : undefined,
+        diffHunks: sensitive
+          ? []
+          : ((raw.payload.diffHunks as FileEditPayload["diffHunks"]) ?? []),
+        additions: sensitive ? 0 : Number(raw.payload.additions ?? 0),
+        deletions: sensitive ? 0 : Number(raw.payload.deletions ?? 0),
+        redacted: sensitive || Boolean(raw.payload.redacted),
+        skippedReason: sensitive
+          ? "sensitive"
+          : (raw.payload.skippedReason as FileEditPayload["skippedReason"]),
+        contentHash:
+          typeof raw.payload.contentHash === "string" ? raw.payload.contentHash : undefined,
+      };
+      return { ...base, type: "file_edit", payload };
+    }
+    case "command": {
+      const exitCode =
+        typeof raw.payload.exitCode === "number" ? raw.payload.exitCode : null;
+      const status: "ok" | "error" =
+        raw.payload.status === "error" || (exitCode !== null && exitCode !== 0)
+          ? "error"
+          : "ok";
+      const payload: CommandPayload = {
+        command: redactSecrets(String(raw.payload.command ?? "")),
+        cwd: typeof raw.payload.cwd === "string" ? raw.payload.cwd : undefined,
+        exitCode,
+        stdout:
+          typeof raw.payload.stdout === "string"
+            ? redactSecrets(raw.payload.stdout).slice(0, 4000)
+            : undefined,
+        stderr:
+          typeof raw.payload.stderr === "string"
+            ? redactSecrets(raw.payload.stderr).slice(0, 4000)
+            : undefined,
+        status,
+      };
+      return { ...base, type: "command", payload };
+    }
+    case "tool_call": {
+      const payload: ToolCallPayload = {
+        toolName: String(raw.payload.toolName ?? "tool"),
+        args: sanitizeUnknown(raw.payload.args),
+        resultPreview:
+          typeof raw.payload.resultPreview === "string"
+            ? redactSecrets(raw.payload.resultPreview).slice(0, 1600)
+            : undefined,
+        status: raw.payload.status === "error" ? "error" : "ok",
+      };
+      return { ...base, type: "tool_call", payload };
+    }
+    case "session_end": {
+      const payload: SessionEndPayload = {
+        status: (raw.payload.status as SessionEndPayload["status"]) ?? "completed",
+        summary: raw.payload.summary ? redactSecrets(String(raw.payload.summary)) : undefined,
+      };
+      return { ...base, type: "session_end", payload };
+    }
+    case "session_start": {
+      return {
+        ...base,
+        type: "session_start",
+        payload: {
+          title: redactSecrets(String(raw.payload.title ?? "Agent Session")),
+          agentName: redactSecrets(String(raw.payload.agentName ?? "agent")),
+          model: raw.payload.model ? redactSecrets(String(raw.payload.model)) : undefined,
+          workspaceRoot:
+            typeof raw.payload.workspaceRoot === "string" ? raw.payload.workspaceRoot : undefined,
+          prompt: raw.payload.prompt ? redactSecrets(String(raw.payload.prompt)) : undefined,
+        },
+      };
+    }
+  }
+}
+
+export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
+  const { store, bus, port, authToken } = options;
+  const host = options.host ?? "127.0.0.1";
+  const webDistDir = resolve(options.webDistDir ?? join(process.cwd(), "dist", "web"));
+
+  let boundUrl = options.publicUrl ?? `http://${host}:${port}`;
+  const getViewerBaseUrl = () => options.publicUrl ?? boundUrl;
+
+  // Per-session MCP Streamable HTTP transports
+  const mcpTransports = new Map<string, WebStandardStreamableHTTPServerTransport>();
+
+  async function handleMcpRequest(req: Request): Promise<Response> {
+    const existingSessionId = req.headers.get("mcp-session-id");
+    if (existingSessionId) {
+      const existingTransport = mcpTransports.get(existingSessionId);
+      if (!existingTransport) {
+        return Response.json(
+          {
+            jsonrpc: "2.0",
+            error: { code: -32000, message: "Unknown MCP session ID" },
+            id: null,
+          },
+          { status: 404 },
+        );
+      }
+      return existingTransport.handleRequest(req);
+    }
+
+    if (req.method !== "POST") {
+      return Response.json(
+        {
+          jsonrpc: "2.0",
+          error: { code: -32000, message: "MCP session ID required for non-POST requests" },
+          id: null,
+        },
+        { status: 400 },
+      );
+    }
+
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: () => crypto.randomUUID(),
+      enableJsonResponse: true,
+      onsessioninitialized: (sid) => {
+        mcpTransports.set(sid, transport);
+      },
+      onsessionclosed: (sid) => {
+        mcpTransports.delete(sid);
+      },
+    });
+    const mcpServer = createMcpServer({
+      store,
+      bus,
+      viewerBaseUrl: getViewerBaseUrl,
+    });
+    await mcpServer.connect(transport);
+    return transport.handleRequest(req);
+  }
+
+  function serveStatic(pathname: string): Response {
+    const cleanPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    const target = resolve(webDistDir, cleanPath);
+    if (!target.startsWith(webDistDir)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    if (existsSync(target)) {
+      const ext = extname(target);
+      return new Response(Bun.file(target), {
+        headers: { "content-type": MIME_TYPES[ext] ?? "application/octet-stream" },
+      });
+    }
+    const indexFile = join(webDistDir, "index.html");
+    if (existsSync(indexFile)) {
+      return new Response(Bun.file(indexFile), {
+        headers: { "content-type": "text/html; charset=utf-8" },
+      });
+    }
+    return new Response(FALLBACK_HTML, {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
+
+  const server = Bun.serve({
+    port,
+    hostname: host,
+    idleTimeout: 120,
+    async fetch(req) {
+      const url = new URL(req.url);
+      const { pathname } = url;
+
+      if (pathname === "/health" && req.method === "GET") {
+        return Response.json({
+          ok: true,
+          authRequired: Boolean(authToken),
+          sessions: store.listSessions(100).length,
+        });
+      }
+
+      // Exchange ?token=... query param on UI routes for an HttpOnly cookie and redirect cleanly
+      if (authToken && req.method === "GET" && !pathname.startsWith("/api/") && pathname !== "/mcp") {
+        const queryToken = url.searchParams.get("token");
+        if (queryToken && constantTimeEquals(queryToken, authToken)) {
+          url.searchParams.delete("token");
+          const redirectTarget = `${url.pathname}${url.search}`;
+          return new Response(null, {
+            status: 302,
+            headers: {
+              location: redirectTarget || "/",
+              "set-cookie": buildAuthCookieHeader(req, authToken),
+            },
+          });
+        }
+      }
+
+      if (!isAuthorizedRequest(req, authToken)) {
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      }
+
+      // Streamable HTTP MCP endpoint
+      if (pathname === "/mcp") {
+        return handleMcpRequest(req);
+      }
+
+      // REST API: list or create sessions
+      if (pathname === "/api/sessions" && req.method === "GET") {
+        return Response.json({ sessions: store.listSessions(100) });
+      }
+
+      if (pathname === "/api/sessions" && req.method === "POST") {
+        const body = (await req.json()) as {
+          id?: string;
+          title?: string;
+          agentName?: string;
+          model?: string;
+          workspaceRoot?: string;
+          prompt?: string;
+          source?: EventSource;
+        };
+        const session = store.createSession({
+          id: body.id,
+          title: redactSecrets(body.title ?? "Agent Session"),
+          agentName: redactSecrets(body.agentName ?? "agent"),
+          model: body.model ? redactSecrets(body.model) : undefined,
+          workspaceRoot: body.workspaceRoot,
+          prompt: body.prompt ? redactSecrets(body.prompt) : undefined,
+          source: body.source ?? "pi-bridge",
+        });
+        bus.publish({ kind: "session_created", sessionId: session.id, data: session });
+        return Response.json(
+          {
+            ...session,
+            viewerUrl: `${getViewerBaseUrl()}/?session=${encodeURIComponent(session.id)}`,
+          },
+          { status: 201 },
+        );
+      }
+
+      // REST API: passive ingest for bridges, hooks, and watcher
+      if (pathname === "/api/ingest" && req.method === "POST") {
+        const body = (await req.json()) as {
+          sessionId?: string;
+          session?: {
+            title?: string;
+            agentName?: string;
+            model?: string;
+            workspaceRoot?: string;
+            prompt?: string;
+          };
+          event?: RawIngestEvent;
+        };
+
+        if (!body.event || !body.event.type) {
+          return Response.json({ error: "Missing event.type" }, { status: 400 });
+        }
+
+        let sessionId = body.sessionId;
+        if (!sessionId || !store.getSession(sessionId)) {
+          const existingActive = !sessionId ? store.getLatestActiveSession() : null;
+          if (existingActive) {
+            sessionId = existingActive.id;
+          } else {
+            const created = store.createSession({
+              id: sessionId,
+              title: redactSecrets(body.session?.title ?? "Live Agent Session"),
+              agentName: redactSecrets(body.session?.agentName ?? "agent"),
+              model: body.session?.model ? redactSecrets(body.session.model) : undefined,
+              workspaceRoot: body.session?.workspaceRoot,
+              prompt: body.session?.prompt ? redactSecrets(body.session.prompt) : undefined,
+              source: body.event.source ?? "pi-bridge",
+            });
+            bus.publish({ kind: "session_created", sessionId: created.id, data: created });
+            sessionId = created.id;
+          }
+        }
+
+        const normalized = normalizeIngestEvent(body.event);
+        if (normalized.type === "session_end") {
+          const updated = store.endSession(
+            sessionId,
+            normalized.payload as SessionEndPayload,
+            normalized.source,
+            normalized.timestamp,
+          );
+          if (updated) {
+            bus.publish({ kind: "session_updated", sessionId, data: updated });
+          }
+          const events = store.getSessionEvents(sessionId);
+          const last = events[events.length - 1];
+          return Response.json({
+            ok: true,
+            sessionId,
+            eventId: last?.id,
+            seq: last?.seq,
+          });
+        }
+
+        const appended = store.appendEvent(sessionId, normalized);
+        bus.publish({ kind: "event", sessionId, data: appended });
+        return Response.json({
+          ok: true,
+          sessionId,
+          eventId: appended.id,
+          seq: appended.seq,
+        });
+      }
+
+      // Global SSE stream for session list updates
+      if (pathname === "/api/stream" && req.method === "GET") {
+        let unsubscribe: (() => void) | null = null;
+        let keepAlive: ReturnType<typeof setInterval> | null = null;
+        const encoder = new TextEncoder();
+
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encoder.encode(": connected\n\n"));
+            unsubscribe = bus.subscribeAll((msg) => {
+              const frame = `event: ${msg.kind}\ndata: ${JSON.stringify(msg)}\n\n`;
+              try {
+                controller.enqueue(encoder.encode(frame));
+              } catch {
+                unsubscribe?.();
+              }
+            });
+            keepAlive = setInterval(() => {
+              try {
+                controller.enqueue(encoder.encode(": ping\n\n"));
+              } catch {
+                if (keepAlive) clearInterval(keepAlive);
+              }
+            }, 25_000);
+          },
+          cancel() {
+            unsubscribe?.();
+            if (keepAlive) clearInterval(keepAlive);
+          },
+        });
+
+        return new Response(stream, {
+          headers: {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+            connection: "keep-alive",
+          },
+        });
+      }
+
+      // Session-scoped API routes
+      const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)(?:\/(.*))?$/);
+      if (sessionMatch) {
+        const sessionId = decodeURIComponent(sessionMatch[1]);
+        const subRoute = sessionMatch[2] ?? "";
+        const session = store.getSession(sessionId);
+        if (!session) {
+          return Response.json({ error: "Session not found" }, { status: 404 });
+        }
+
+        if (subRoute === "graph" && req.method === "GET") {
+          const layoutParam = url.searchParams.get("layout");
+          const layout: LayoutMode =
+            layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
+          const events = store.getSessionEvents(sessionId);
+          return Response.json(compileGraph(session, events, layout));
+        }
+
+        if (subRoute === "events" && req.method === "GET") {
+          return Response.json({ events: store.getSessionEvents(sessionId) });
+        }
+
+        const eventMatch = subRoute.match(/^events\/([^/]+)$/);
+        if (eventMatch && req.method === "GET") {
+          const eventId = decodeURIComponent(eventMatch[1]);
+          const event = store.getEvent(sessionId, eventId);
+          if (!event) {
+            return Response.json({ error: "Event not found" }, { status: 404 });
+          }
+          return Response.json(event);
+        }
+
+        if (subRoute === "export.excalidraw" && req.method === "GET") {
+          const layoutParam = url.searchParams.get("layout");
+          const layout: LayoutMode =
+            layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
+          const graph = compileGraph(session, store.getSessionEvents(sessionId), layout);
+          const doc = exportToExcalidraw(graph);
+          return new Response(JSON.stringify(doc, null, 2), {
+            headers: {
+              "content-type": "application/json; charset=utf-8",
+              "content-disposition": `attachment; filename="trace-${sessionId.slice(0, 8)}.excalidraw"`,
+            },
+          });
+        }
+
+        if (subRoute === "end" && req.method === "POST") {
+          const body = (await req.json().catch(() => ({}))) as Partial<SessionEndPayload>;
+          const updated = store.endSession(
+            sessionId,
+            {
+              status: body.status ?? "completed",
+              summary: body.summary ? redactSecrets(body.summary) : undefined,
+            },
+            "pi-bridge",
+          );
+          if (updated) {
+            bus.publish({ kind: "session_updated", sessionId, data: updated });
+          }
+          return Response.json({ ok: true, session: updated });
+        }
+
+        if (subRoute === "stream" && req.method === "GET") {
+          let unsubscribe: (() => void) | null = null;
+          let keepAlive: ReturnType<typeof setInterval> | null = null;
+          const encoder = new TextEncoder();
+
+          const stream = new ReadableStream({
+            start(controller) {
+              controller.enqueue(encoder.encode(": connected\n\n"));
+              unsubscribe = bus.subscribe(sessionId, (msg) => {
+                const frame = `event: trace\ndata: ${JSON.stringify(msg)}\n\n`;
+                try {
+                  controller.enqueue(encoder.encode(frame));
+                } catch {
+                  unsubscribe?.();
+                }
+              });
+              keepAlive = setInterval(() => {
+                try {
+                  controller.enqueue(encoder.encode(": ping\n\n"));
+                } catch {
+                  if (keepAlive) clearInterval(keepAlive);
+                }
+              }, 25_000);
+            },
+            cancel() {
+              unsubscribe?.();
+              if (keepAlive) clearInterval(keepAlive);
+            },
+          });
+
+          return new Response(stream, {
+            headers: {
+              "content-type": "text/event-stream",
+              "cache-control": "no-cache",
+              connection: "keep-alive",
+            },
+          });
+        }
+      }
+
+      // Static web viewer assets
+      if (req.method === "GET") {
+        return serveStatic(pathname);
+      }
+
+      return Response.json({ error: "Not found" }, { status: 404 });
+    },
+  });
+
+  const resolvedPort = server.port ?? port;
+  boundUrl = options.publicUrl ?? `http://${host}:${resolvedPort}`;
+
+  return {
+    server,
+    url: boundUrl,
+    port: resolvedPort,
+    stop: () => {
+      for (const transport of mcpTransports.values()) {
+        transport.close().catch(() => {});
+      }
+      mcpTransports.clear();
+      server.stop(true);
+    },
+  };
+}
