@@ -12,7 +12,8 @@
     "stdio": "bun run src/cli.ts --stdio",
     "build:web": "bun run scripts/build-web.ts",
     "tunnel": "bun run scripts/tunnel.ts",
-    "sandbox": "bun run scripts/setup-sandbox.ts",
+    "sandbox": "bun run scripts/sandbox-init.ts",
+    "sandbox:init": "bun run scripts/sandbox-init.ts",
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit"
   },
