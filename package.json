@@ -1,0 +1,30 @@
+{
+  "name": "mcp-what-ai-do",
+  "version": "0.1.0",
+  "description": "MCP server and interactive Excalidraw-style graph visualizer for AI agent traces, tool calls, and Git-style diffs",
+  "type": "module",
+  "bin": {
+    "mcp-what-ai-do": "./src/cli.ts"
+  },
+  "scripts": {
+    "dev": "bun run src/cli.ts serve",
+    "start": "bun run build:web && bun run src/cli.ts serve",
+    "stdio": "bun run src/cli.ts --stdio",
+    "build:web": "bun run scripts/build-web.ts",
+    "tunnel": "bun run scripts/tunnel.ts",
+    "sandbox": "bun run scripts/setup-sandbox.ts",
+    "test": "bun test",
+    "typecheck": "bunx tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "diff": "^7.0.0",
+    "roughjs": "^4.6.6",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/diff": "^7.0.0",
+    "typescript": "^5.8.0"
+  }
+}

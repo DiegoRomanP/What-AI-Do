@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.what-ai-do/
+.superpowers/
+.sandbox/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
