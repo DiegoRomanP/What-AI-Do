@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { join } from "node:path";
+import { WorkspaceWatcher } from "./capture/watcher";
 import { createMcpServer } from "./server/mcp";
 import { startHttpServer } from "./server/http";
 import { TraceBus } from "./store/bus";
@@ -63,6 +64,7 @@ async function main() {
   if (command === "serve" || !command || command.startsWith("--")) {
     const store = new TraceStore(dbPath);
     const bus = new TraceBus();
+    const watchDir = getFlag(args, "--watch") ?? process.env.WHAT_AI_DO_WATCH;
     const running = startHttpServer({
       store,
       bus,
@@ -72,6 +74,30 @@ async function main() {
       publicUrl,
     });
 
+    let watcher: WorkspaceWatcher | null = null;
+    if (watchDir) {
+      watcher = new WorkspaceWatcher(watchDir, (payload) => {
+        let active = store.getLatestActiveSession();
+        if (!active) {
+          active = store.createSession({
+            title: "Workspace Watch Session",
+            agentName: "watcher",
+            workspaceRoot: watchDir,
+            source: "watcher",
+          });
+          bus.publish({ kind: "session_created", sessionId: active.id, data: active });
+        }
+        const ev = store.appendEvent(active.id, {
+          type: "file_edit",
+          source: "watcher",
+          payload,
+        });
+        bus.publish({ kind: "event", sessionId: active.id, data: ev });
+      });
+      watcher.start();
+      console.log(`[mcp-what-ai-do] Watching workspace: ${watchDir}`);
+    }
+
     console.log(`[mcp-what-ai-do] Server listening on ${running.url}`);
     console.log(`[mcp-what-ai-do] MCP endpoint: ${running.url}/mcp`);
     console.log(`[mcp-what-ai-do] SQLite DB:    ${dbPath}`);
@@ -80,6 +106,7 @@ async function main() {
     }
 
     const shutdown = () => {
+      watcher?.stop();
       running.stop();
       store.close();
       process.exit(0);
