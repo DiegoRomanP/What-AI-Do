@@ -8,7 +8,7 @@ Works with **Pi**, **Claude Code**, **Codex CLI**, and any standard MCP client (
 
 `mcp-what-ai-do` is strictly read-only and observational:
 
-- **Zero mutating MCP tools:** All 9 MCP tools only record or read trace metadata and return minimal fixed acknowledgements.
+- **Zero workspace-mutating MCP tools:** All 15 MCP tools only record or read trace metadata, return minimal fixed acknowledgements, or delete stored trace rows from `.what-ai-do/traces.db`. None edits user files, injects context into an agent, or touches the workspace. The three analysis tools (`list_sessions`, `get_session_events`, `analyze_session_process`) are strictly read-only.
 - **Zero agent interference:**
   - `adapters/pi-bridge.ts` listens only to passive Pi lifecycle events (`session_start`, `turn_start`, `message_end`, `tool_execution_start`, `tool_execution_end`, `session_shutdown`), always returns `undefined`, and pushes traces asynchronously via a non-blocking queue.
   - `adapters/hook-cli.ts` (for Claude Code / Codex hooks) prints empty stdout and always exits `0` so it can never block, rewrite, or inject context into an agent.
@@ -44,17 +44,42 @@ This builds the viewer if needed, starts the authenticated local server, launche
 WHAT_AI_DO_URL="http://127.0.0.1:4317" pi -e /path/to/mcp-what-ai-do/adapters/pi-bridge.ts
 ```
 
-Or via Pi's Streamable HTTP MCP config (`~/.pi/agent/mcp.json` or `.pi/mcp.json`):
+For the MCP tools, configure the resilient **stdio** transport in `.pi/mcp.json` (or `~/.pi/agent/mcp.json`) — no daemon or tunnel needs to be running, and it shares `.what-ai-do/traces.db` through SQLite WAL:
 
 ```json
 {
   "mcpServers": {
     "what-ai-do": {
-      "url": "http://127.0.0.1:4317/mcp"
+      "command": "bun",
+      "args": ["run", "/path/to/mcp-what-ai-do/src/cli.ts", "--stdio"]
     }
   }
 }
 ```
+
+Generate or merge it idempotently (no tokens written to disk):
+
+```bash
+bun run src/cli.ts install pi --mcp --transport stdio
+# or remote/HTTP mode using an env-provided Bearer token:
+bun run src/cli.ts install pi --mcp --transport http --url https://<tunnel>/mcp
+```
+
+For Streamable HTTP (`bun run dev` or `bun run tunnel`), keep the token out of `mcp.json` and reference an environment variable instead:
+
+```json
+{
+  "mcpServers": {
+    "what-ai-do": {
+      "url": "http://127.0.0.1:4317/mcp",
+      "auth": "bearer",
+      "bearerTokenEnv": "WHAT_AI_DO_TOKEN"
+    }
+  }
+}
+```
+
+`bun run tunnel --persist-token` stores a reusable token in `.what-ai-do/token` (`0600`) or reads `WHAT_AI_DO_TOKEN`. The server answers `/.well-known/oauth-*` and `/register` with `404` and `/mcp` with `401` + `WWW-Authenticate: Bearer` + a JSON-RPC 2.0 error, so `pi-mcp-adapter` v7 does not attempt Dynamic Client Registration. `install pi` also warns when `~/.pi/agent/mcp-cache.json` has a poisoned `discoveryFailed: true` entry and tells you how to clear it.
 
 ### 2. Claude Code / Codex CLI (passive hooks + MCP)
 
@@ -67,6 +92,14 @@ bun run src/cli.ts install opencode
 ```
 
 Writes an ambient plugin shim that re-exports `adapters/opencode-plugin.ts` (restart OpenCode afterwards).
+
+### 4. Diagnostics (`doctor`)
+
+```bash
+bun run src/cli.ts doctor [--url URL] [--token TOKEN] [--project DIR] [--json]
+```
+
+`doctor` checks `/health` (and whether auth is required), performs a real MCP `initialize` + `tools/list` handshake over HTTP when reachable and over an isolated `--stdio` spawn, inspects `.pi/mcp.json` and `~/.pi/agent/mcp.json` for hardcoded tokens, URL conflicts, or missing Bearer config, and reads `~/.pi/agent/mcp-cache.json` for `discoveryFailed: true`. Each check reports `ok`, `warn`, or `fail` with an actionable fix; exit code is non-zero only on failures.
 
 ## Subagents (multi-platform)
 
@@ -83,19 +116,20 @@ Subagent activity is captured as first-class child sessions instead of being fla
   - `opencode` writes `~/.config/opencode/plugin/mcp-what-ai-do.ts` (or `--config-dir`), re-exporting `adapters/opencode-plugin.ts`. OpenCode child sessions carry `parentID` natively; the plugin captures `session.created` + `tool.execute.after`.
   - `--dry-run` previews planned writes/merges without touching disk.
 - **Endpoints:** `POST /api/sessions/:id/resolve-link` accepts `{ runId, toolCallId }` (or `originToolCallId`) to late-bind a child session to its spawning parent tool call; `GET /api/sessions/:id/children` lists linked child sessions.
+- **Viewer:** subagent child traces compile into framed branches anchored to the spawning node. Branch headers show agent name, task, and status; click a branch header to collapse/expand the branch so long subagent runs stay out of the way of the main trace.
+- **Honest limits:** Antigravity / MCP-only clients are best-effort—events are captured through MCP calls but there are no native subagent lifecycle hooks, so child links may be missing. Pi foreground subagents are summarized rather than linked as separate child traces. OpenCode plugin hooks depend on OpenCode's plugin/hook API version; if upstream hook signatures change, `adapters/opencode-plugin.ts` needs an update.
 
 ## Deleting Stored Traces
 
 Everything the server records lives in `.what-ai-do/traces.db` and can be deleted at three levels — from the UI, MCP tools, or REST:
 
-- **Sessions viewer:** hover a row and press 🗑 to delete one session (subagent children included), or use **Delete all** to purge the whole database.
-- **Graph viewer:** open a node and press 🗑 in the inspector header to delete that single interaction.
+- **Sessions viewer:** hover or focus a row and press the trash button in its action slot to delete one session (subagent children included), or use **Delete all** (disabled when there are no sessions) to purge the whole database. Both actions confirm through an accessible native `<dialog>` with loading/error states and report the outcome with a toast.
+- **Graph viewer:** use the active-session delete button next to the session selector, or open a node and press the trash button in the inspector header to delete that single interaction. Deleting one event from a multi-event node keeps the inspector open on the next available event.
 - **MCP tools:** `delete_event` (one interaction), `delete_session` (one session + children), `delete_all_sessions` (requires `confirm: true`).
 - **REST:** `DELETE /api/sessions/:id/events/:eventId`, `DELETE /api/sessions/:id`, `DELETE /api/sessions?confirm=all`.
+- **Analysis endpoints (read-only):** `GET /api/sessions/:id/analysis` (session + subagent children process report) and `GET /api/wad/insights?last=5` (aggregated report for the last N sessions).
 
 Deletion is permanent and sessions/event counters are kept consistent. The SQLite WAL is checkpointed after a full purge so the database file shrinks on disk.
-- **Viewer:** subagent child traces compile into framed branches anchored to the spawning node. Branch headers show agent name, task, and status; click a branch header to collapse/expand the branch so long subagent runs stay out of the way of the main trace.
-- **Honest limits:** Antigravity / MCP-only clients are best-effort—events are captured through MCP calls but there are no native subagent lifecycle hooks, so child links may be missing. Pi foreground subagents are summarized rather than linked as separate child traces. OpenCode plugin hooks depend on OpenCode's plugin/hook API version; if upstream hook signatures change, `adapters/opencode-plugin.ts` needs an update.
 
 ## Sandbox End-to-End Test
 
@@ -130,7 +164,14 @@ Uso:
 bun run src/cli.ts wad detect [--project DIR] [--json]
 bun run src/cli.ts wad install [--platform P] [--project DIR] [--dry-run]
 bun run src/cli.ts wad evaluate [--project DIR] [--platform P] [--json]
+bun run src/cli.ts wad analyze [--session ID] [--last N] [--db PATH] [--project DIR] [--record-ledger] [--json]
 ```
+
+El motor determinista de análisis (`src/wad/analyzer.ts`) detecta fricción con evidencia real (`sessionId`, `eventIds`, `seqs`, rutas/comandos): reintentos de comandos, edit thrashing, lecturas redundantes, pasos lentos (`>= 10s`), errores de herramientas, fricción de subagentes, déficit de verificación y toques a rutas sensibles. Emite propuestas deduplicadas y tipadas como `agent`, `skill` o `hook` (siempre project-scoped) con `fingerprint`, evidencia y delta de métrica esperado; todo el texto pasa por redacción de secretos.
+
+- **Herramientas MCP de solo lectura:** `list_sessions`, `get_session_events` y `analyze_session_process` exponen el mismo análisis a cualquier harness vía MCP.
+- **Ledger de aprendizaje:** `.what-ai-do/wad-learning.json` (project-local, ignorado por git) registra ciclos `proposed -> applied -> verified` (o `rejected`) con fingerprints para evitar duplicados/oscilaciones y snapshots de métricas antes/después; `wad analyze --record-ledger` registra propuestas de forma idempotente.
+- **Skills:** `wad-improve` y `wad-review` exigen citar evidencia real del análisis (sesión, seq, ruta/comando) y registrar cada ciclo en el ledger; `wad-review` permanece 100% read-only.
 
 Matriz de plataformas (`P`):
 
@@ -142,4 +183,9 @@ Matriz de plataformas (`P`):
 | `codex` | `.agents/skills/` | `.codex/prompts/wad/` | `.codex/agents/wad-reviewer.toml` | `.codex/hooks/wad-hook.ts` (experimental; no toca `config.toml`) |
 | `generic` | `.agents/skills/` | — (usa skills) | — | — |
 
-`bun run src/cli.ts wad evaluate` ejecuta 8 comprobaciones (`commands`, `agents`, `skills`, `hooks`, `report`, `scope`, `secrets`, `idempotency`) y sale con código 1 si alguna falla. `bun run src/wad/evaluate.ts` expone el mismo evaluador.
+`bun run src/cli.ts wad evaluate` ejecuta 9 comprobaciones (`commands`, `agents`, `skills`, `hooks`, `report`, `learning`, `scope`, `secrets`, `idempotency`) y sale con código 1 si alguna falla. `agents` valida todos los agentes instalados (frontmatter YAML en `.md`; `name` + `developer_instructions` en `.toml`) y rechaza rutas globales; `hooks` exige que todos transpilen y no escriban fuera del proyecto; `report` exige evidencia real de sesión, al menos un hallazgo concreto y una propuesta clasificada como `agent|skill|hook`; `learning` valida esquema, contención de ruta y ausencia de secretos en `.what-ai-do/wad-learning.json`. `bun run src/wad/evaluate.ts` expone el mismo evaluador.
+
+## Documentación adicional
+
+- `.docs/backend/ARCHITECTURE.md` — protocolo MCP/HTTP, autenticación, `doctor`, tunnel/install y motor WAD.
+- `.docs/frontend/DELETE_UX.md` — diálogo de confirmación, toasts, acciones de borrado y correcciones CSS.
