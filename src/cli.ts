@@ -4,13 +4,19 @@ import { join } from "node:path";
 import { WorkspaceWatcher } from "./capture/watcher";
 import { createMcpServer } from "./server/mcp";
 import { startHttpServer } from "./server/http";
+import { installForPlatform, type Platform } from "./install";
+import { detectWadPlatform, type WadPlatform } from "./wad/platform";
+import { installWad } from "./wad/install";
+import { evaluateWad } from "./wad/evaluator";
 import { TraceBus } from "./store/bus";
 import { TraceStore } from "./store/sqlite";
 
 function getFlag(args: string[], name: string): string | undefined {
   const idx = args.indexOf(name);
   if (idx === -1) return undefined;
-  return args[idx + 1];
+  const value = args[idx + 1];
+  if (value === undefined || value.startsWith("-")) return undefined;
+  return value;
 }
 
 function hasFlag(args: string[], name: string): boolean {
@@ -116,8 +122,128 @@ async function main() {
     return;
   }
 
+  if (command === "install") {
+    const target = args[1];
+    const platforms: Platform[] =
+      target === "all"
+        ? ["pi", "claude", "opencode"]
+        : target === "pi" || target === "claude" || target === "opencode"
+          ? [target]
+          : [];
+    if (platforms.length === 0) {
+      console.error(`Unknown install platform: ${target ?? "(missing)"}`);
+      console.error(
+        "Usage: bun run src/cli.ts install <pi|claude|opencode|all> [--dry-run] [--project] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]",
+      );
+      process.exit(1);
+    }
+
+    const dryRun = hasFlag(args, "--dry-run");
+    const project = hasFlag(args, "--project");
+    const homeDir = getFlag(args, "--home");
+    const configDir = getFlag(args, "--config-dir");
+    const url = getFlag(args, "--url");
+
+    for (const platform of platforms) {
+      const result = installForPlatform(platform, {
+        homeDir,
+        serverUrl: url,
+        authToken,
+        dryRun,
+        project,
+        configDir,
+      });
+      console.log(`[install] ${platform}`);
+      for (const action of result.actions) {
+        const prefix = dryRun ? "[dry-run] " : "";
+        console.log(`${prefix}${action.kind}: ${action.path} — ${action.description}`);
+      }
+      for (const note of result.notes) {
+        console.log(`  note: ${note}`);
+      }
+    }
+    return;
+  }
+
+  if (command === "wad") {
+    const subcommand = args[1];
+    const projectFlag = getFlag(args, "--project");
+    if (hasFlag(args, "--project") && !projectFlag) {
+      console.error("Falta el valor de --project (ruta del proyecto)");
+      process.exit(1);
+    }
+    const projectDir = projectFlag ?? process.cwd();
+    const platformFlag = getFlag(args, "--platform");
+    const validPlatforms: WadPlatform[] = ["pi", "claude", "opencode", "codex", "generic"];
+    if (hasFlag(args, "--platform") && (!platformFlag || !validPlatforms.includes(platformFlag as WadPlatform))) {
+      console.error(`Unknown wad platform: ${platformFlag ?? "(missing)"} (use ${validPlatforms.join("|")})`);
+      process.exit(1);
+    }
+
+    if (subcommand === "detect") {
+      const detection = detectWadPlatform({ cwd: projectDir });
+      if (hasFlag(args, "--json")) {
+        console.log(JSON.stringify(detection, null, 2));
+      } else {
+        console.log(`platform: ${detection.platform}`);
+        for (const evidence of detection.evidence) {
+          console.log(`evidence: ${evidence}`);
+        }
+      }
+      return;
+    }
+
+    if (subcommand === "install") {
+      const dryRun = hasFlag(args, "--dry-run");
+      const result = installWad({
+        projectDir,
+        platform: platformFlag as WadPlatform | undefined,
+        dryRun,
+      });
+      console.log(`[wad] ${result.platform}`);
+      for (const action of result.actions) {
+        const prefix = dryRun ? "[dry-run] " : "";
+        console.log(`${prefix}${action.kind}: ${action.path} — ${action.description}`);
+      }
+      for (const note of result.notes) {
+        console.log(`  note: ${note}`);
+      }
+      return;
+    }
+
+    if (subcommand === "evaluate") {
+      const evaluation = evaluateWad({
+        projectDir,
+        platform: platformFlag as WadPlatform | undefined,
+      });
+      if (hasFlag(args, "--json")) {
+        console.log(JSON.stringify(evaluation, null, 2));
+      } else {
+        console.log(`platform: ${evaluation.platform}`);
+        for (const check of evaluation.checks) {
+          const tag = check.status === "pass" ? "[PASS]" : "[FAIL]";
+          console.log(`${tag} ${check.id} — ${check.label} — ${check.detail}`);
+        }
+        console.log(`result: ${evaluation.passed}/${evaluation.total}`);
+      }
+      if (!evaluation.passedAll) process.exit(1);
+      return;
+    }
+
+    console.error(`Unknown wad subcommand: ${subcommand ?? "(missing)"}`);
+    console.error("Usage: bun run src/cli.ts wad <detect|install|evaluate> [options]");
+    process.exit(1);
+  }
+
   console.error(`Unknown command: ${command}`);
-  console.error("Usage: bun run src/cli.ts [serve|--stdio] [--port 4317] [--host 127.0.0.1] [--db path] [--token secret]");
+  console.error("Usage: bun run src/cli.ts [serve|--stdio|install|wad] [options]");
+  console.error("  serve [--port 4317] [--host 127.0.0.1] [--db path] [--token secret] [--watch dir]");
+  console.error(
+    "  install <pi|claude|opencode|all> [--dry-run] [--project] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]",
+  );
+  console.error("  wad detect [--project DIR] [--json]");
+  console.error("  wad install [--platform P] [--project DIR] [--dry-run]");
+  console.error("  wad evaluate [--project DIR] [--platform P] [--json]");
   process.exit(1);
 }
 

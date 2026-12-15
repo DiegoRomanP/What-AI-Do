@@ -1,0 +1,454 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { detectWadPlatform, wadPaths, type WadPlatform } from "./platform";
+
+export const WAD_MANIFEST_RELATIVE = ".what-ai-do/wad-manifest.json";
+
+export interface WadInstallOptions {
+  projectDir: string;
+  platform?: WadPlatform;
+  dryRun?: boolean;
+  repoRoot?: string;
+}
+
+export interface WadInstallAction {
+  kind: "write" | "skip" | "merge";
+  path: string;
+  description: string;
+}
+
+export interface WadInstallResult {
+  platform: WadPlatform;
+  actions: WadInstallAction[];
+  notes: string[];
+}
+
+function toPosixRelative(projectDir: string, absPath: string): string {
+  return relative(projectDir, absPath).split(sep).join("/");
+}
+
+function readIfExists(path: string): string | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function planWrite(
+  targetPath: string,
+  content: string,
+  description: string,
+  dryRun: boolean,
+): WadInstallAction {
+  const existing = readIfExists(targetPath);
+  if (existing === content) {
+    return { kind: "skip", path: targetPath, description: `${description} (already up to date)` };
+  }
+  if (!dryRun) {
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, content, "utf8");
+  }
+  return { kind: "write", path: targetPath, description };
+}
+
+function listFilesRecursive(dir: string): string[] {
+  const out: string[] = [];
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...listFilesRecursive(full));
+    } else if (entry.isFile()) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function agentMarkdown(): string {
+  return [
+    "---",
+    "name: wad-reviewer",
+    "description: Revisor read-only del proceso que propone una mejora concreta.",
+    "tools: Read, Grep, Glob",
+    "---",
+    "",
+    "Eres el revisor read-only del proceso propio. Analizas los artefactos y la traza del proceso (skills, comandos, hooks, informe) sin modificar ningún archivo: nunca editas ni escribes en el repositorio.",
+    "",
+    "Tu tarea es proponer UNA mejora concreta, pequeña y verificable para el proceso. Describe el problema observado, la evidencia que lo respalda, el cambio exacto sugerido y cómo comprobarlo. No propongas múltiples mejoras ni cambios amplios.",
+    "",
+  ].join("\n");
+}
+
+function agentToml(): string {
+  return [
+    'name = "wad-reviewer"',
+    'description = "Revisor read-only del proceso que propone una mejora concreta."',
+    "developer_instructions = '''",
+    "Eres el revisor read-only del proceso propio. Analizas los artefactos y la traza del proceso (skills, comandos, hooks, informe) sin modificar ningún archivo: nunca editas ni escribes en el repositorio.",
+    "",
+    "Tu tarea es proponer UNA mejora concreta, pequeña y verificable para el proceso. Describe el problema observado, la evidencia que lo respalda, el cambio exacto sugerido y cómo comprobarlo. No propongas múltiples mejoras ni cambios amplios.",
+    "'''",
+    "",
+  ].join("\n");
+}
+
+function piHooksScript(): string {
+  return [
+    'import { appendFileSync, mkdirSync } from "node:fs";',
+    'import { join } from "node:path";',
+    "",
+    "export default function wadHooks(pi: any): void {",
+    "  const record = (event: string, ctx: any, data: Record<string, unknown>) => {",
+    "    try {",
+    "      const projectDir = ctx?.cwd ?? process.cwd();",
+    '      const dir = join(projectDir, ".what-ai-do");',
+    "      mkdirSync(dir, { recursive: true });",
+    "      const entry = { event, at: new Date().toISOString(), data };",
+    '      appendFileSync(join(dir, "wad-hooks.log"), JSON.stringify(entry) + "\\n", "utf8");',
+    "    } catch {",
+    "      // Los hooks son pasivos: nunca deben romper la sesión.",
+    "    }",
+    "  };",
+    "",
+    '  pi.on("session_start", (_event: any, ctx: any) => {',
+    '    record("session_start", ctx, { cwd: ctx?.cwd ?? process.cwd() });',
+    "    return undefined;",
+    "  });",
+    "",
+    '  pi.on("tool_execution_start", (event: any, ctx: any) => {',
+    '    record("tool_execution_start", ctx, {',
+    '      tool: typeof event?.toolName === "string" ? event.toolName : undefined,',
+    "    });",
+    "    return undefined;",
+    "  });",
+    "",
+    '  pi.on("tool_execution_end", (event: any, ctx: any) => {',
+    '    record("tool_execution_end", ctx, {',
+    '      tool: typeof event?.toolName === "string" ? event.toolName : undefined,',
+    "      ok: event?.isError === true ? false : true,",
+    "    });",
+    "    return undefined;",
+    "  });",
+    "}",
+    "",
+  ].join("\n");
+}
+
+function hookScript(hook: "claude" | "codex", projectDirEnv: string): string {
+  return [
+    'import { appendFileSync, mkdirSync, readFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    "",
+    "try {",
+    '  const raw = readFileSync(0, "utf8");',
+    `  const projectDir = process.env.${projectDirEnv} ?? process.cwd();`,
+    '  const dir = join(projectDir, ".what-ai-do");',
+    "  mkdirSync(dir, { recursive: true });",
+    "  const at = new Date().toISOString();",
+    "  let data: Record<string, unknown> | null = null;",
+    "  try {",
+    "    const parsed: unknown = JSON.parse(raw);",
+    '    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {',
+    "      data = parsed as Record<string, unknown>;",
+    "    }",
+    "  } catch {",
+    "    data = null;",
+    "  }",
+    "  const entry = data",
+    "    ? {",
+    `        hook: "${hook}",`,
+    "        at,",
+    "        keys: Object.keys(data).slice(0, 20),",
+    "        summary: {",
+    '          event: typeof data.hook_event_name === "string" ? data.hook_event_name : typeof data.event === "string" ? data.event : null,',
+    '          tool: typeof data.tool_name === "string" ? data.tool_name : typeof data.tool === "string" ? data.tool : null,',
+    "        },",
+    "      }",
+    `    : { hook: "${hook}", at, parseError: true };`,
+    '  appendFileSync(join(dir, "wad-hooks.log"), JSON.stringify(entry) + "\\n", "utf8");',
+    "} catch {",
+    "  // Los hooks son pasivos: nunca deben romper la sesión.",
+    "}",
+    "",
+  ].join("\n");
+}
+
+function claudeHookScript(): string {
+  return hookScript("claude", "CLAUDE_PROJECT_DIR");
+}
+
+function opencodeHooksScript(): string {
+  return [
+    'import { appendFileSync, mkdirSync } from "node:fs";',
+    'import { join } from "node:path";',
+    "",
+    "export default function wadHooks(input: { directory?: string }) {",
+    "  const write = (hookInput: any) => {",
+    "    try {",
+    "      const projectDir = input.directory ?? process.cwd();",
+    '      const dir = join(projectDir, ".what-ai-do");',
+    "      mkdirSync(dir, { recursive: true });",
+    "      const entry = {",
+    '        event: "tool.execute.after",',
+    "        at: new Date().toISOString(),",
+    "        data: {",
+    '          tool: typeof hookInput?.tool === "string" ? hookInput.tool : undefined,',
+    "        },",
+    "      };",
+    '      appendFileSync(join(dir, "wad-hooks.log"), JSON.stringify(entry) + "\\n", "utf8");',
+    "    } catch {",
+    "      // Los hooks son pasivos: nunca deben romper la sesión.",
+    "    }",
+    "  };",
+    "",
+    "  return {",
+    '    "tool.execute.after": async (hookInput: any) => {',
+    "      write(hookInput);",
+    "    },",
+    "  };",
+    "}",
+    "",
+  ].join("\n");
+}
+
+function codexHookScript(): string {
+  return hookScript("codex", "CODEX_PROJECT_DIR");
+}
+
+const CLAUDE_HOOK_COMMAND = 'bun "$CLAUDE_PROJECT_DIR/.claude/hooks/wad-hook.ts"';
+
+function claudeSettingsHasHook(entries: unknown[]): boolean {
+  return entries.some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const record = entry as Record<string, unknown>;
+    if (!Array.isArray(record.hooks)) return false;
+    return record.hooks.some((hook) => {
+      if (!hook || typeof hook !== "object") return false;
+      return (hook as Record<string, unknown>).command === CLAUDE_HOOK_COMMAND;
+    });
+  });
+}
+
+export function installWad(opts: WadInstallOptions): WadInstallResult {
+  const projectDir = resolve(opts.projectDir);
+  const platform = opts.platform ?? detectWadPlatform({ cwd: projectDir }).platform;
+  const repoRoot = opts.repoRoot ?? resolve(import.meta.dir, "../..");
+  const dryRun = opts.dryRun === true;
+  const paths = wadPaths(projectDir, platform);
+
+  const actions: WadInstallAction[] = [];
+  const notes: string[] = [...paths.notes];
+  const artifactAbsPaths: string[] = [];
+
+  const recordArtifact = (absPath: string) => {
+    artifactAbsPaths.push(absPath);
+  };
+
+  // Skills (always under <project>/.agents/skills)
+  for (const skillName of ["wad-improve", "wad-review"]) {
+    const sourceDir = join(repoRoot, "skills", skillName);
+    const targetDir = join(paths.skillsDir, skillName);
+    const sourceSkill = join(sourceDir, "SKILL.md");
+    if (!existsSync(sourceSkill)) {
+      notes.push(`Skill source missing: ${sourceSkill}; skipped ${skillName}.`);
+      actions.push({
+        kind: "skip",
+        path: join(targetDir, "SKILL.md"),
+        description: `Skill ${skillName} source missing`,
+      });
+      continue;
+    }
+    const sourceFiles = listFilesRecursive(sourceDir);
+    for (const sourceFile of sourceFiles) {
+      const rel = relative(sourceDir, sourceFile);
+      const targetFile = join(targetDir, rel);
+      const content = readFileSync(sourceFile, "utf8");
+      actions.push(planWrite(targetFile, content, `Skill ${skillName}: ${rel.split(sep).join("/")}`, dryRun));
+      recordArtifact(targetFile);
+    }
+  }
+
+  if (platform === "pi") {
+    const source = join(repoRoot, "adapters", "wad-commands.ts");
+    const target = join(projectDir, ".pi", "extensions", "wad-commands.ts");
+    if (!existsSync(source)) {
+      notes.push(`Pi extension source missing: ${source}; skipped wad-commands.`);
+      actions.push({
+        kind: "skip",
+        path: target,
+        description: "Pi slash commands wad:* (source missing)",
+      });
+    } else {
+      const content = readFileSync(source, "utf8");
+      actions.push(planWrite(target, content, "Pi slash commands wad:*", dryRun));
+      recordArtifact(target);
+    }
+  } else if (platform === "claude" || platform === "opencode" || platform === "codex") {
+    const commandsDir = paths.commandsDir as string;
+    for (const commandName of ["improve", "review"]) {
+      const source = join(repoRoot, "commands", "wad", `${commandName}.md`);
+      const target = join(commandsDir, `${commandName}.md`);
+      if (!existsSync(source)) {
+        notes.push(`Command source missing: ${source}; skipped /wad:${commandName}.`);
+        actions.push({
+          kind: "skip",
+          path: target,
+          description: `Command /wad:${commandName} (source missing)`,
+        });
+        continue;
+      }
+      const content = readFileSync(source, "utf8");
+      actions.push(planWrite(target, content, `Command /wad:${commandName}`, dryRun));
+      recordArtifact(target);
+    }
+  }
+
+  // Agent
+  if (paths.agentsDir !== null) {
+    const isCodex = platform === "codex";
+    const target = join(paths.agentsDir, isCodex ? "wad-reviewer.toml" : "wad-reviewer.md");
+    const content = isCodex ? agentToml() : agentMarkdown();
+    actions.push(planWrite(target, content, "Subagente wad-reviewer", dryRun));
+    recordArtifact(target);
+  }
+
+  // Hooks
+  if (platform === "pi") {
+    const target = join(projectDir, ".pi", "extensions", "wad-hooks.ts");
+    actions.push(
+      planWrite(target, piHooksScript(), "Pi hooks extension (session_start/tool_execution_start/tool_execution_end)", dryRun),
+    );
+    recordArtifact(target);
+  } else if (platform === "claude") {
+    const hookScriptPath = join(projectDir, ".claude", "hooks", "wad-hook.ts");
+    actions.push(planWrite(hookScriptPath, claudeHookScript(), "Claude hook script (SessionStart)", dryRun));
+    recordArtifact(hookScriptPath);
+
+    const settingsPath = join(projectDir, ".claude", "settings.json");
+    const existingRaw = readIfExists(settingsPath);
+    let invalidSettings = false;
+    let settings: Record<string, unknown> | undefined;
+
+    if (existingRaw === undefined) {
+      if (existsSync(settingsPath)) {
+        invalidSettings = true;
+        notes.push(`Existing Claude settings could not be read: ${settingsPath}; left untouched.`);
+      }
+    } else if (existingRaw.trim() !== "") {
+      try {
+        const parsed: unknown = JSON.parse(existingRaw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          invalidSettings = true;
+        } else {
+          settings = parsed as Record<string, unknown>;
+        }
+      } catch {
+        invalidSettings = true;
+      }
+    } else {
+      settings = {};
+    }
+
+    if (invalidSettings) {
+      notes.push(`Existing Claude settings is not a valid JSON object: ${settingsPath}; left untouched.`);
+      actions.push({
+        kind: "skip",
+        path: settingsPath,
+        description: "Claude settings untouched (invalid JSON; add SessionStart wad-hook.ts manually)",
+      });
+    } else {
+      const existingHooks = settings?.hooks;
+      const hooksValid =
+        existingHooks === undefined ||
+        (!!existingHooks && typeof existingHooks === "object" && !Array.isArray(existingHooks));
+      if (!hooksValid) {
+        notes.push(`Existing Claude settings hooks field has an unexpected shape: ${settingsPath}; left untouched.`);
+        actions.push({
+          kind: "skip",
+          path: settingsPath,
+          description: "Claude settings untouched (unexpected hooks shape)",
+        });
+      } else {
+        const hooks: Record<string, unknown> = existingHooks
+          ? { ...(existingHooks as Record<string, unknown>) }
+          : {};
+        const existingSessionStart = hooks.SessionStart;
+        const sessionStartValid = existingSessionStart === undefined || Array.isArray(existingSessionStart);
+        if (!sessionStartValid) {
+          notes.push(`Existing Claude settings hooks.SessionStart is not an array: ${settingsPath}; left untouched.`);
+          actions.push({
+            kind: "skip",
+            path: settingsPath,
+            description: "Claude settings untouched (unexpected SessionStart shape)",
+          });
+        } else {
+          const entries = Array.isArray(existingSessionStart) ? [...existingSessionStart] : [];
+          if (claudeSettingsHasHook(entries)) {
+            actions.push({
+              kind: "skip",
+              path: settingsPath,
+              description: "Claude SessionStart hook already configured",
+            });
+            recordArtifact(settingsPath);
+          } else {
+            entries.push({ hooks: [{ type: "command", command: CLAUDE_HOOK_COMMAND }] });
+            hooks.SessionStart = entries;
+            const next = { ...(settings ?? {}), hooks };
+            const nextText = `${JSON.stringify(next, null, 2)}\n`;
+            const existed = existsSync(settingsPath);
+            if (!dryRun) {
+              mkdirSync(dirname(settingsPath), { recursive: true });
+              writeFileSync(settingsPath, nextText, "utf8");
+            }
+            actions.push({
+              kind: existed ? "merge" : "write",
+              path: settingsPath,
+              description: existed
+                ? "Merge Claude SessionStart hook into .claude/settings.json"
+                : "Create Claude settings with SessionStart hook",
+            });
+            recordArtifact(settingsPath);
+          }
+        }
+      }
+    }
+  } else if (platform === "opencode") {
+    const target = join(projectDir, ".opencode", "plugin", "wad-hooks.ts");
+    actions.push(
+      planWrite(target, opencodeHooksScript(), "OpenCode plugin hook (tool.execute.after)", dryRun),
+    );
+    recordArtifact(target);
+  } else if (platform === "codex") {
+    const target = join(projectDir, ".codex", "hooks", "wad-hook.ts");
+    actions.push(
+      planWrite(target, codexHookScript(), "Codex hook script (experimental wiring)", dryRun),
+    );
+    notes.push(
+      "Los hooks de Codex son experimentales: .codex/hooks/wad-hook.ts se instala como script autónomo y no se modifica .codex/config.toml.",
+    );
+    recordArtifact(target);
+  } else {
+    notes.push("Plataforma genérica: sin agente, comandos ni hooks; solo skills project-scoped.");
+  }
+
+  // Manifest
+  const artifacts = Array.from(
+    new Set(artifactAbsPaths.map((absPath) => toPosixRelative(projectDir, absPath))),
+  ).sort();
+  const manifest = {
+    version: 1,
+    platform,
+    projectScope: true,
+    artifacts,
+  };
+  const manifestPath = join(projectDir, WAD_MANIFEST_RELATIVE);
+  const manifestContent = `${JSON.stringify(manifest, null, 2)}\n`;
+  actions.push(
+    planWrite(manifestPath, manifestContent, `WAD install manifest (${platform})`, dryRun),
+  );
+
+  return { platform, actions, notes };
+}

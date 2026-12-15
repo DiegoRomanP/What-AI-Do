@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "what-ai-do": {
+      "url": "http://127.0.0.1:4317/mcp",
+      "headers": {
+        "Authorization": "Bearer aa02c0a7116150b674a6ba9fc4b997f76fd87c59d5ff8fd4"
+      }
+    }
+  }
+}

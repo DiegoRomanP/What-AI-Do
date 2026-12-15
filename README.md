@@ -83,17 +83,6 @@ Subagent activity is captured as first-class child sessions instead of being fla
   - `opencode` writes `~/.config/opencode/plugin/mcp-what-ai-do.ts` (or `--config-dir`), re-exporting `adapters/opencode-plugin.ts`. OpenCode child sessions carry `parentID` natively; the plugin captures `session.created` + `tool.execute.after`.
   - `--dry-run` previews planned writes/merges without touching disk.
 - **Endpoints:** `POST /api/sessions/:id/resolve-link` accepts `{ runId, toolCallId }` (or `originToolCallId`) to late-bind a child session to its spawning parent tool call; `GET /api/sessions/:id/children` lists linked child sessions.
-
-## Deleting Stored Traces
-
-Everything the server records lives in `.what-ai-do/traces.db` and can be deleted at three levels — from the UI, MCP tools, or REST:
-
-- **Sessions viewer:** hover a row and press 🗑 to delete one session (subagent children included), or use **Delete all** to purge the whole database.
-- **Graph viewer:** open a node and press 🗑 in the inspector header to delete that single interaction.
-- **MCP tools:** `delete_event` (one interaction), `delete_session` (one session + children), `delete_all_sessions` (requires `confirm: true`).
-- **REST:** `DELETE /api/sessions/:id/events/:eventId`, `DELETE /api/sessions/:id`, `DELETE /api/sessions?confirm=all`.
-
-Deletion is permanent and sessions/event counters are kept consistent. The SQLite WAL is checkpointed after a full purge so the database file shrinks on disk.
 - **Viewer:** subagent child traces compile into framed branches anchored to the spawning node. Branch headers show agent name, task, and status; click a branch header to collapse/expand the branch so long subagent runs stay out of the way of the main trace.
 - **Honest limits:** Antigravity / MCP-only clients are best-effort—events are captured through MCP calls but there are no native subagent lifecycle hooks, so child links may be missing. Pi foreground subagents are summarized rather than linked as separate child traces. OpenCode plugin hooks depend on OpenCode's plugin/hook API version; if upstream hook signatures change, `adapters/opencode-plugin.ts` needs an update.
 
@@ -113,3 +102,33 @@ Creates a clean disposable Git repo at `.sandbox/demo-repo` with a small intenti
 - `bun run dev` — Run the HTTP + MCP server locally on `:4317`
 - `bun run tunnel` — Start authenticated server + temporary Cloudflare Quick Tunnel
 - `bun run sandbox:init` — Reset `.sandbox/demo-repo`
+
+## WAD (What-AI-Do) — mejora y revisión del proceso
+
+WAD instala artefactos **solo dentro del proyecto** (`projectDir`), nunca en el home ni con `~`:
+
+- Skills project-scoped en `.agents/skills/wad-improve/SKILL.md` y `.agents/skills/wad-review/SKILL.md`.
+- Comandos `/wad:improve` y `/wad:review` adaptados a la plataforma detectada.
+- Subagente `wad-reviewer` (read-only; propone una única mejora concreta y nunca edita).
+- Hooks pasivos que registran eventos en `.what-ai-do/wad-hooks.log`.
+- Manifiesto `.what-ai-do/wad-manifest.json` con los artefactos instalados.
+
+Uso:
+
+```bash
+bun run src/cli.ts wad detect [--project DIR] [--json]
+bun run src/cli.ts wad install [--platform P] [--project DIR] [--dry-run]
+bun run src/cli.ts wad evaluate [--project DIR] [--platform P] [--json]
+```
+
+Matriz de plataformas (`P`):
+
+| Plataforma | Skills | Comandos | Agente | Hooks |
+| --- | --- | --- | --- | --- |
+| `pi` | `.agents/skills/` | extensión `.pi/extensions/wad-commands.ts` | `.pi/agents/wad-reviewer.md` | `.pi/extensions/wad-hooks.ts` |
+| `claude` | `.agents/skills/` | `.claude/commands/wad/` | `.claude/agents/wad-reviewer.md` | `.claude/hooks/wad-hook.ts` + `.claude/settings.json` |
+| `opencode` | `.agents/skills/` | `.opencode/commands/wad/` | `.opencode/agents/wad-reviewer.md` | `.opencode/plugin/wad-hooks.ts` |
+| `codex` | `.agents/skills/` | `.codex/prompts/wad/` | `.codex/agents/wad-reviewer.toml` | `.codex/hooks/wad-hook.ts` (experimental; no toca `config.toml`) |
+| `generic` | `.agents/skills/` | — (usa skills) | — | — |
+
+`bun run src/cli.ts wad evaluate` ejecuta 8 comprobaciones (`commands`, `agents`, `skills`, `hooks`, `report`, `scope`, `secrets`, `idempotency`) y sale con código 1 si alguna falla. `bun run src/wad/evaluate.ts` expone el mismo evaluador.
