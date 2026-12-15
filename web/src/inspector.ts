@@ -6,6 +6,7 @@ import type {
   GraphNode,
   SessionEndPayload,
   SessionStartPayload,
+  SubagentPayload,
   ThoughtPayload,
   ToolCallPayload,
   TraceEvent,
@@ -74,7 +75,7 @@ export class InspectorDrawer {
 
     this.renderHeader(node);
     this.renderTabs(node);
-    await this.loadAndRenderEvent(sessionId, node.primaryEventId);
+    await this.loadAndRenderEvent(sessionId, node.primaryEventId, node);
   }
 
   private renderHeader(node: GraphNode): void {
@@ -85,6 +86,9 @@ export class InspectorDrawer {
     ];
     if (node.status === "error") {
       badges.push(`<span class="badge status-error">error</span>`);
+    }
+    if (node.agentName) {
+      badges.push(`<span class="badge agent-badge">agent: ${escapeHtml(node.agentName)}</span>`);
     }
     this.badgesEl.innerHTML = badges.join("");
     this.titleEl.textContent = node.filePath ?? node.title;
@@ -120,18 +124,23 @@ export class InspectorDrawer {
         if (!eid || !this.currentSessionId || !this.currentNode) return;
         this.currentEventId = eid;
         this.renderTabs(this.currentNode);
-        await this.loadAndRenderEvent(this.currentSessionId, eid);
+        await this.loadAndRenderEvent(this.currentSessionId, eid, this.currentNode);
       });
     });
   }
 
-  private async loadAndRenderEvent(sessionId: string, eventId: string): Promise<void> {
-    const cacheKey = `${sessionId}:${eventId}`;
+  private async loadAndRenderEvent(
+    sessionId: string,
+    eventId: string,
+    node: GraphNode | null = this.currentNode,
+  ): Promise<void> {
+    const owningSessionId = node?.sessionId ?? sessionId;
+    const cacheKey = `${owningSessionId}:${eventId}`;
     let event = this.eventCache.get(cacheKey);
     if (!event) {
       this.bodyEl.innerHTML = `<div class="detail-card"><p class="thought-prose">Loading details…</p></div>`;
       const res = await fetch(
-        `/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(eventId)}`,
+        `/api/sessions/${encodeURIComponent(owningSessionId)}/events/${encodeURIComponent(eventId)}`,
       );
       if (!res.ok) {
         this.bodyEl.innerHTML = `<div class="diff-notice">Failed to load event details (${res.status}).</div>`;
@@ -246,6 +255,32 @@ export class InspectorDrawer {
           (payload.workspaceRoot ? `Workspace: ${escapeHtml(payload.workspaceRoot)}\n` : "") +
           (payload.prompt ? `\nPrompt:\n${escapeHtml(payload.prompt)}` : "") +
           `</p></div>`;
+        return;
+      }
+
+      case "subagent": {
+        const payload = event.payload as SubagentPayload;
+        const launchInfo =
+          `<div><strong>Run ID:</strong> ${payload.runId ? `<code>${escapeHtml(payload.runId)}</code>` : "—"}</div>` +
+          `<div><strong>Child session:</strong> ${payload.childSessionId ? `<code>${escapeHtml(payload.childSessionId)}</code>` : "not linked yet"}</div>` +
+          (event.toolCallId
+            ? `<div><strong>Launch tool call:</strong> <code>${escapeHtml(event.toolCallId)}</code></div>`
+            : "");
+        this.bodyEl.innerHTML =
+          `<p class="section-heading">Subagent</p>` +
+          `<div class="detail-card"><div class="thought-prose">` +
+          `<div><strong>Agent:</strong> ${escapeHtml(payload.agentName)}</div>` +
+          `<div><strong>Status:</strong> ${escapeHtml(payload.status)}</div>` +
+          `</div></div>` +
+          `<p class="section-heading">Task</p>` +
+          `<div class="detail-card"><p class="thought-prose">${escapeHtml(payload.task || "No task description")}</p></div>` +
+          `<p class="section-heading">Launch Info</p><div class="detail-card"><div class="thought-prose">${launchInfo}</div></div>` +
+          (payload.prompt
+            ? `<p class="section-heading">Prompt</p><pre class="code-block">${escapeHtml(payload.prompt)}</pre>`
+            : "") +
+          (payload.summary
+            ? `<p class="section-heading">Summary</p><div class="detail-card"><p class="thought-prose">${escapeHtml(payload.summary)}</p></div>`
+            : "");
         return;
       }
 

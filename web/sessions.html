@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sessions · what-ai-do</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body class="page-sessions">
+    <header class="toolbar" role="banner">
+      <div class="toolbar-group brand-group">
+        <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M5 19l1.2-4.4L15.8 5a1.8 1.8 0 0 1 2.6 0l.6.6a1.8 1.8 0 0 1 0 2.6l-9.6 9.6L5 19z" />
+          <path d="M14 7l3 3" />
+        </svg>
+        <span class="brand-title">what-ai-do</span>
+        <span id="live-pill" class="live-pill" title="Live update connection">
+          <span class="live-dot"></span>
+          <span id="live-label">Connecting</span>
+        </span>
+      </div>
+    </header>
+
+    <main class="sessions-page">
+      <div class="sessions-head">
+        <h1>Sessions</h1>
+        <p id="session-count" class="sessions-count" aria-live="polite"></p>
+      </div>
+
+      <ol id="session-list" class="session-list" aria-busy="true">
+        <li class="session-skeleton" aria-hidden="true"></li>
+        <li class="session-skeleton" aria-hidden="true"></li>
+        <li class="session-skeleton" aria-hidden="true"></li>
+      </ol>
+
+      <div id="sessions-error" class="sessions-message hidden" role="alert">
+        <p>Couldn't load sessions. Check that the server is still running.</p>
+        <button id="retry-btn" class="primary-btn" type="button">Try again</button>
+      </div>
+
+      <div id="sessions-empty" class="sessions-message hidden">
+        <h2>No sessions yet</h2>
+        <p>Start an agent with the passive bridge and its session appears here as it works:</p>
+        <pre><code>WHAT_AI_DO_URL="http://127.0.0.1:4317" pi -e ./adapters/pi-bridge.ts</code></pre>
+        <p>Any MCP client can also connect to <code>/mcp</code>.</p>
+      </div>
+    </main>
+
+    <script type="module" src="/sessions.js"></script>
+  </body>
+</html>

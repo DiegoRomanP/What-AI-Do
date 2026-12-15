@@ -59,6 +59,10 @@ function renderStats(graph: CompiledGraph | null): void {
     return;
   }
   const s = graph.summary;
+  const subagents =
+    s.subagents > 0
+      ? `<span>· ${s.subagents} ${s.subagents === 1 ? "subagent" : "subagents"}</span>`
+      : "";
   statsBar.innerHTML =
     `<span>${s.totalNodes} nodes (${s.totalEvents} events)</span>` +
     `<span>· ${s.foldersExplored} explore</span>` +
@@ -66,7 +70,8 @@ function renderStats(graph: CompiledGraph | null): void {
     `<span>· ${s.filesEdited} edits</span>` +
     `<span class="stat-add">+${s.totalAdditions}</span>` +
     `<span class="stat-del">−${s.totalDeletions}</span>` +
-    `<span>· ${s.commandsRun} cmds</span>`;
+    `<span>· ${s.commandsRun} cmds</span>` +
+    subagents;
 }
 
 function renderSessionOptions(): void {
@@ -82,7 +87,10 @@ function renderSessionOptions(): void {
     const opt = document.createElement("option");
     opt.value = s.id;
     const dot = s.status === "active" ? "● " : "○ ";
-    opt.textContent = `${dot}${s.title} (${s.agentName} · ${s.eventCount})`;
+    const isChild = Boolean(s.parentSessionId);
+    const prefix = isChild ? "↳ " : "";
+    const suffix = isChild ? " [subagent]" : "";
+    opt.textContent = `${prefix}${dot}${s.title} (${s.agentName} · ${s.eventCount})${suffix}`;
     if (s.id === activeSessionId) opt.selected = true;
     sessionSelect.appendChild(opt);
   }

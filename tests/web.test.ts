@@ -49,4 +49,45 @@ describe("built web viewer", () => {
     expect(js.length).toBeGreaterThan(5000);
     expect(js).toContain("export.excalidraw");
   });
+
+  test("serves the sessions home at /sessions and links it from the viewer", async () => {
+    const pageRes = await fetch(`${running.url}/sessions`);
+    expect(pageRes.status).toBe(200);
+    expect(pageRes.headers.get("content-type")).toContain("text/html");
+    const page = await pageRes.text();
+    expect(page).toContain('id="session-list"');
+    expect(page).toContain('src="/sessions.js"');
+
+    const jsRes = await fetch(`${running.url}/sessions.js`);
+    expect(jsRes.status).toBe(200);
+    const js = await jsRes.text();
+    expect(js).toContain("/api/sessions");
+    expect(js).toContain("/api/stream");
+
+    const viewer = await (await fetch(`${running.url}/`)).text();
+    expect(viewer).toContain('href="/sessions"');
+  });
+
+  test("built viewer supports subagent branches and hierarchical sessions", async () => {
+    const html = await (await fetch(`${running.url}/`)).text();
+    expect(html).toContain('data-filter="subagent"');
+    expect(html).toContain(">Subagents<");
+
+    const css = await (await fetch(`${running.url}/styles.css`)).text();
+    expect(css).toContain(".branch-frame");
+    expect(css).toContain(".session-child");
+    expect(css).toContain(".session-subagent-badge");
+
+    const appJs = await (await fetch(`${running.url}/app.js`)).text();
+    expect(appJs).toContain("toggleBranch");
+    expect(appJs).toContain("isBranchCollapsed");
+    expect(appJs).toContain("branch-frame");
+    expect(appJs).toContain("SUBAGENT");
+    expect(appJs).toContain("subagent");
+
+    const sessionsJs = await (await fetch(`${running.url}/sessions.js`)).text();
+    expect(sessionsJs).toContain("session-child");
+    expect(sessionsJs).toContain("session-subagent-badge");
+    expect(sessionsJs).toContain("↳");
+  });
 });
