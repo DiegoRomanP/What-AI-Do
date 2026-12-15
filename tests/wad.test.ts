@@ -24,13 +24,20 @@ const CHECK_IDS = [
   "skills",
   "hooks",
   "report",
+  "learning",
   "scope",
   "secrets",
   "idempotency",
 ];
 const FIND_SKILLS_BODY = "---\nname: find-skills\ndescription: Find skills for the current task\n---\n\nBody.\n";
-const REPORT_BODY =
-  "# Process report\n\nThis report documents how the WAD process was followed, including review, scope and verification evidence for the change.\n";
+const REPORT_BODY = [
+  "# Process report",
+  "",
+  "Evidencia: sessionId=session-1234, seq=3, archivo src/app.ts, tool=command (bun test).",
+  "Hallazgo: reintento de comando fallido en src/app.ts con exitCode 1.",
+  "Propuesta (agent): crear wad-test-verifier para verificar tras cada edición.",
+  "",
+].join("\n");
 
 const tempDirs: string[] = [];
 
@@ -391,7 +398,7 @@ describe("installWad", () => {
 });
 
 describe("evaluateWad", () => {
-  test("fully prepared fixture passes all eight checks in order", () => {
+  test("fully prepared fixture passes all nine checks in order", () => {
     const projectDir = makeTempProject();
     prepareFullFixture(projectDir);
     const result = evaluateWad({ projectDir, platform: "claude" });
@@ -402,12 +409,12 @@ describe("evaluateWad", () => {
       expect(check.label.length).toBeGreaterThan(0);
       expect(check.detail.length).toBeGreaterThan(0);
     }
-    expect(result.total).toBe(8);
-    expect(result.passed).toBe(8);
+    expect(result.total).toBe(9);
+    expect(result.passed).toBe(9);
     expect(result.passedAll).toBe(true);
   });
 
-  test("all platforms pass all eight checks with a complete fixture", () => {
+  test("all platforms pass all nine checks with a complete fixture", () => {
     for (const platform of ["pi", "claude", "opencode", "codex", "generic"] as WadPlatform[]) {
       const projectDir = makeTempProject();
       prepareFullFixture(projectDir, platform);
@@ -421,7 +428,7 @@ describe("evaluateWad", () => {
         failures: result.checks
           .filter((check) => check.status === "fail")
           .map((check) => `${check.id}: ${check.detail}`),
-      }).toEqual({ platform, total: 8, passed: 8, passedAll: true, ids: CHECK_IDS, failures: [] });
+      }).toEqual({ platform, total: 9, passed: 9, passedAll: true, ids: CHECK_IDS, failures: [] });
     }
   });
 
@@ -554,6 +561,194 @@ describe("evaluateWad", () => {
     expect(tildeResult.checks.find((c) => c.id === "secrets")?.status).toBe("pass");
     expect(tildeResult.passedAll).toBe(false);
   });
+
+  test("empty or stub process reports fail report with actionable details", () => {
+    const bodies = [
+      "",
+      "# Report\n\nToo short.",
+      "# Process report\n\nThis report is a stub with definitely more than eighty characters of generic prose but no evidence at all.\n",
+      "# Process report\n\nEvidencia: sessionId=session-1234 pero sin ubicacion, herramienta ni propuesta clasificada para pasar la validacion.\n",
+    ];
+    for (const body of bodies) {
+      const projectDir = makeTempProject();
+      prepareFullFixture(projectDir);
+      writeProjectFile(projectDir, "docs/wad/process-report.md", body);
+      const result = evaluateWad({ projectDir, platform: "claude" });
+      const report = result.checks.find((c) => c.id === "report");
+      expect(report?.status).toBe("fail");
+      expect(report?.detail).toContain("process-report.md");
+      expect(result.passedAll).toBe(false);
+    }
+  });
+
+  test("invalid agent files fail agents with deterministic reasons", () => {
+    const cases: Array<{ platform: WadPlatform; rel: string; content: string; detail: RegExp }> = [
+      {
+        platform: "claude",
+        rel: ".claude/agents/helper.md",
+        content: "---\nname: helper\n---\n\nBody.\n",
+        detail: /description/,
+      },
+      {
+        platform: "claude",
+        rel: ".claude/agents/helper.md",
+        content: "---\nname: helper\ndescription: Helper\n---\n\n   \n",
+        detail: /cuerpo/i,
+      },
+      {
+        platform: "claude",
+        rel: ".claude/agents/helper.md",
+        content: "---\nname: helper\ndescription: Helper\n---\n\nLee ~/secret.md antes de actuar.\n",
+        detail: /ruta global/i,
+      },
+      {
+        platform: "claude",
+        rel: ".claude/agents/helper.md",
+        content: "---\nname: helper\ndescription: Helper\n---\n\nLee /home/user/notes.md antes de actuar.\n",
+        detail: /ruta global/i,
+      },
+      {
+        platform: "codex",
+        rel: ".codex/agents/helper.toml",
+        content: 'name = "helper"\ndescription = "Helper"\n',
+        detail: /developer_instructions/,
+      },
+    ];
+    for (const entry of cases) {
+      const projectDir = makeTempProject();
+      prepareFullFixture(projectDir, entry.platform);
+      writeProjectFile(projectDir, entry.rel, entry.content);
+      const result = evaluateWad({ projectDir, platform: entry.platform });
+      const agents = result.checks.find((c) => c.id === "agents");
+      expect(agents?.status).toBe("fail");
+      expect(agents?.detail).toMatch(entry.detail);
+      expect(result.passedAll).toBe(false);
+    }
+  });
+
+  test("all generated hooks must transpile and stay inside the project", () => {
+    const broken = makeTempProject();
+    prepareFullFixture(broken);
+    writeProjectFile(broken, ".claude/hooks/bad-hook.ts", "export const broken = ;\n");
+    const brokenResult = evaluateWad({ projectDir: broken, platform: "claude" });
+    expect(brokenResult.checks.find((c) => c.id === "hooks")?.status).toBe("fail");
+    expect(brokenResult.passedAll).toBe(false);
+
+    const escaping = makeTempProject();
+    prepareFullFixture(escaping);
+    writeProjectFile(
+      escaping,
+      ".claude/hooks/bad-hook.ts",
+      'import { writeFileSync } from "node:fs";\nwriteFileSync("/tmp/outside-wad.txt", "x");\n',
+    );
+    const escapingResult = evaluateWad({ projectDir: escaping, platform: "claude" });
+    const hooks = escapingResult.checks.find((c) => c.id === "hooks");
+    expect(hooks?.status).toBe("fail");
+    expect(hooks?.detail).toMatch(/fuera del proyecto|ruta global|absoluta/i);
+    expect(escapingResult.passedAll).toBe(false);
+  });
+
+  test("learning check validates ledger schema, containment and secrets in full flow", () => {
+    const validEntry = {
+      fingerprint: "fp-12345678",
+      kind: "agent",
+      title: "Crear wad-test-verifier",
+      status: "applied",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-02T00:00:00.000Z",
+      evidenceIds: ["finding-1"],
+      targetPlatform: "claude",
+      suggestedArtifactPath: ".claude/agents/wad-test-verifier.md",
+    };
+
+    const withoutLedger = makeTempProject();
+    prepareFullFixture(withoutLedger);
+    const missingButNotFull = evaluateWad({ projectDir: withoutLedger, platform: "claude" });
+    const missingCheck = missingButNotFull.checks.find((c) => c.id === "learning");
+    expect(missingCheck?.status).toBe("pass");
+    expect(missingCheck?.detail).toContain("wad-learning.json");
+
+    const fullFlowMissing = makeTempProject();
+    prepareFullFixture(fullFlowMissing);
+    writeProjectFile(fullFlowMissing, "docs/wad/wad-verdict.md", "# Verdict\n\nPASS\n");
+    const fullMissingResult = evaluateWad({ projectDir: fullFlowMissing, platform: "claude" });
+    const fullMissingCheck = fullMissingResult.checks.find((c) => c.id === "learning");
+    expect(fullMissingCheck?.status).toBe("fail");
+    expect(fullMissingCheck?.detail).toContain("wad-learning.json");
+    expect(fullMissingCheck?.detail).toContain("wad:improve");
+
+    const valid = makeTempProject();
+    prepareFullFixture(valid);
+    writeProjectFile(valid, ".what-ai-do/wad-learning.json", `${JSON.stringify({ version: 1, entries: [validEntry] }, null, 2)}\n`);
+    const validResult = evaluateWad({ projectDir: valid, platform: "claude" });
+    expect(validResult.checks.find((c) => c.id === "learning")?.status).toBe("pass");
+    expect(validResult.passedAll).toBe(true);
+
+    const invalidCases: Array<{ entries: unknown[]; detail: RegExp }> = [
+      { entries: [{ fingerprint: "fp-only" }], detail: /kind|title|status/ },
+      {
+        entries: [{ ...validEntry, suggestedArtifactPath: "../outside.md" }],
+        detail: /fuera del proyecto|segmentos/i,
+      },
+      {
+        entries: [{ ...validEntry, suggestedArtifactPath: "~/global.md" }],
+        detail: /fuera del proyecto|ruta global|segmentos/i,
+      },
+      {
+        entries: [{ ...validEntry, note: `token filtrado ${SECRET}` }],
+        detail: /secretos/i,
+      },
+    ];
+    for (const invalid of invalidCases) {
+      const projectDir = makeTempProject();
+      prepareFullFixture(projectDir);
+      writeProjectFile(
+        projectDir,
+        ".what-ai-do/wad-learning.json",
+        `${JSON.stringify({ version: 1, entries: invalid.entries }, null, 2)}\n`,
+      );
+      const result = evaluateWad({ projectDir, platform: "claude" });
+      const learning = result.checks.find((c) => c.id === "learning");
+      expect(learning?.status).toBe("fail");
+      expect(learning?.detail).toMatch(invalid.detail);
+      expect(learning?.detail).not.toContain(SECRET);
+      expect(result.passedAll).toBe(false);
+    }
+  });
+});
+
+describe("wad hook telemetry", () => {
+  test("pi hook captures sessionId and durationMs while staying passive", async () => {
+    const projectDir = makeTempProject();
+    installWad({ projectDir, platform: "pi", repoRoot: REPO_ROOT });
+    const hookPath = join(projectDir, ".pi", "extensions", "wad-hooks.ts");
+    const mod = await import(hookPath);
+    const handlers = new Map<string, (event: any, ctx: any) => unknown>();
+    mod.default({
+      on(name: string, handler: (event: any, ctx: any) => unknown) {
+        handlers.set(name, handler);
+      },
+    });
+    const ctx = { cwd: projectDir, sessionId: "pi-session-9" };
+    handlers.get("session_start")?.({}, ctx);
+    handlers.get("tool_execution_start")?.({ toolName: "bash", toolCallId: "call-1" }, ctx);
+    await Bun.sleep(5);
+    handlers.get("tool_execution_end")?.(
+      { toolName: "bash", toolCallId: "call-1", isError: true },
+      ctx,
+    );
+    const entries = readFileSync(join(projectDir, ".what-ai-do", "wad-hooks.log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const start = entries.find((entry) => entry.event === "session_start");
+    expect(start.sessionId).toBe("pi-session-9");
+    const end = entries.find((entry) => entry.event === "tool_execution_end");
+    expect(end.sessionId).toBe("pi-session-9");
+    expect(end.data.ok).toBe(false);
+    expect(typeof end.data.durationMs).toBe("number");
+    expect(end.data.durationMs).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe("wad-commands adapter", () => {
@@ -658,9 +853,9 @@ describe("wad CLI evaluate", () => {
       ]);
       expect(failed.exitCode).not.toBe(0);
       const failedJson = JSON.parse(failed.stdout);
-      expect(failedJson.total).toBe(8);
+      expect(failedJson.total).toBe(9);
       expect(failedJson.passedAll).toBe(false);
-      expect(failedJson.passed).toBeLessThan(8);
+      expect(failedJson.passed).toBeLessThan(9);
 
       const passing = makeTempProject();
       prepareFullFixture(passing);
@@ -675,7 +870,7 @@ describe("wad CLI evaluate", () => {
       ]);
       expect(ok.exitCode).toBe(0);
       const okJson = JSON.parse(ok.stdout);
-      expect(okJson.passed).toBe(8);
+      expect(okJson.passed).toBe(9);
       expect(okJson.passedAll).toBe(true);
     },
     15000,
