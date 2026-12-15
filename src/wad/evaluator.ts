@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { installWad, WAD_MANIFEST_RELATIVE } from "./install";
+import { loadLearningLedger, WAD_LEARNING_RELATIVE } from "./ledger";
 import { detectWadPlatform, wadPaths, type WadPlatform } from "./platform";
 
 export interface WadCheck {
@@ -75,6 +76,71 @@ function hasCommandFrontmatter(content: string): boolean {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
   if (!match) return false;
   return match[1].split(/\r?\n/).some((line) => /^description:\s*\S/.test(line));
+}
+
+function hasGlobalPathReference(content: string): boolean {
+  return /(?:^|[^A-Za-z0-9_])(?:~\/|\/home\/)/.test(content) || /\b(?:process\.env\.HOME|homedir\s*\()/.test(content);
+}
+
+function parseMarkdownAgent(
+  content: string,
+): { ok: true; name: string; description: string } | { ok: false; detail: string } {
+  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return { ok: false, detail: "falta frontmatter YAML" };
+  const fields: Record<string, string> = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const kv = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
+    if (!kv) continue;
+    let value = kv[2].trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1).trim();
+    }
+    fields[kv[1]] = value;
+  }
+  const name = fields.name ?? "";
+  const description = fields.description ?? "";
+  const body = content.slice(match[0].length).trim();
+  if (name.length === 0) return { ok: false, detail: "frontmatter sin name" };
+  if (description.length === 0) return { ok: false, detail: "frontmatter sin description" };
+  if (body.length === 0) return { ok: false, detail: "cuerpo vacío" };
+  return { ok: true, name, description };
+}
+
+function parseCodexAgentToml(
+  content: string,
+): { ok: true; name: string } | { ok: false; detail: string } {
+  const nameMatch = content.match(/^\s*name\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')/m);
+  const name = (nameMatch?.[1] ?? nameMatch?.[2] ?? "").trim();
+  if (name.length === 0) return { ok: false, detail: "falta name no vacío" };
+  const devMatch = content.match(
+    /developer_instructions\s*=\s*(?:'''([\s\S]*?)'''|"""([\s\S]*?)"""|"((?:[^"\\]|\\.)*)"|'([^']*)')/,
+  );
+  const instructions = (devMatch?.[1] ?? devMatch?.[2] ?? devMatch?.[3] ?? devMatch?.[4] ?? "").trim();
+  if (instructions.length === 0) return { ok: false, detail: "falta developer_instructions no vacío" };
+  return { ok: true, name };
+}
+
+function collectFilesByExtension(dir: string, extensions: Set<string>, out: string[]): void {
+  if (!existsSync(dir)) return;
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (entry.name === "node_modules" || entry.name === ".git") continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      collectFilesByExtension(full, extensions, out);
+    } else if (entry.isFile()) {
+      const ext = entry.name.includes(".") ? entry.name.slice(entry.name.lastIndexOf(".")) : "";
+      if (extensions.has(ext)) out.push(full);
+    }
+  }
 }
 
 function readText(path: string): string | undefined {
@@ -165,7 +231,7 @@ function checkCommands(projectDir: string, platform: WadPlatform): WadCheck {
 
 function checkAgents(projectDir: string, platform: WadPlatform): WadCheck {
   const id = "agents";
-  const label = "Subagente wad-reviewer";
+  const label = "Agentes project-scoped";
   const paths = wadPaths(projectDir, platform);
 
   if (platform === "generic") {
@@ -177,27 +243,52 @@ function checkAgents(projectDir: string, platform: WadPlatform): WadCheck {
   }
 
   const agentsDir = paths.agentsDir as string;
-  if (platform === "codex") {
-    const file = join(agentsDir, "wad-reviewer.toml");
-    const content = readText(file);
-    if (content === undefined || content.trim().length === 0) {
-      return fail(id, label, `Falta el agente Codex: ${file}`);
-    }
-    if (!content.includes("name") || !content.includes("developer_instructions")) {
-      return fail(id, label, "El agente Codex debe incluir name y developer_instructions.");
-    }
-    return pass(id, label, "Agente Codex wad-reviewer.toml válido.");
+  const requiredName = platform === "codex" ? "wad-reviewer.toml" : "wad-reviewer.md";
+  const requiredPath = join(agentsDir, requiredName);
+  const agentFiles: string[] = [];
+  collectFilesByExtension(agentsDir, new Set([".md", ".toml"]), agentFiles);
+  agentFiles.sort();
+  if (!agentFiles.includes(requiredPath)) {
+    return fail(id, label, `Falta el agente requerido: ${requiredPath}`);
   }
 
-  const file = join(agentsDir, "wad-reviewer.md");
-  const content = readText(file);
-  if (content === undefined || content.trim().length === 0) {
-    return fail(id, label, `Falta el agente wad-reviewer.md: ${file}`);
+  const projectRoot = resolve(projectDir);
+  const issues: string[] = [];
+  for (const file of agentFiles) {
+    const rel = relative(projectDir, file).split(sep).join("/");
+    if (!isRealFileInside(projectRoot, file)) {
+      issues.push(`${rel}: fuera del proyecto`);
+      continue;
+    }
+    const content = readText(file);
+    if (content === undefined || content.trim().length === 0) {
+      issues.push(`${rel}: vacío o ilegible`);
+      continue;
+    }
+    if (hasGlobalPathReference(content)) {
+      issues.push(`${rel}: referencia a ruta global (~/, /home/ o HOME)`);
+    }
+    if (file.endsWith(".toml")) {
+      const parsed = parseCodexAgentToml(content);
+      if (!parsed.ok) issues.push(`${rel}: ${parsed.detail}`);
+    } else {
+      const parsed = parseMarkdownAgent(content);
+      if (!parsed.ok) {
+        issues.push(`${rel}: ${parsed.detail}`);
+      } else if (rel.endsWith("wad-reviewer.md") && parsed.name !== "wad-reviewer") {
+        issues.push(`${rel}: name debe ser wad-reviewer`);
+      }
+    }
   }
-  if (!content.includes("wad-reviewer")) {
-    return fail(id, label, "El agente wad-reviewer.md no menciona wad-reviewer.");
+
+  if (issues.length > 0) {
+    return fail(id, label, `Agentes inválidos: ${issues.join("; ")}`);
   }
-  return pass(id, label, "Agente wad-reviewer.md presente y no vacío.");
+  return pass(
+    id,
+    label,
+    `${agentFiles.length} agente(s) project-scoped válidos: frontmatter/TOML completo, cuerpo no vacío y sin rutas globales.`,
+  );
 }
 
 function checkSkills(projectDir: string, _platform: WadPlatform): WadCheck {
@@ -214,12 +305,51 @@ function checkSkills(projectDir: string, _platform: WadPlatform): WadCheck {
   return pass(id, label, "Skills find-skills, wad-improve y wad-review presentes.");
 }
 
+const HOOK_WRITE_CALL = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|mkdirSync|mkdir|rmSync|rm|unlinkSync|unlink|renameSync|rename|copyFileSync|copyFile)\s*\(/;
+const HOOK_RAW_OUTSIDE_WRITE = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|mkdirSync|mkdir|rmSync|rm|unlinkSync|unlink|renameSync|rename|copyFileSync|copyFile)\s*\(\s*["'`](?:\/|~|[A-Za-z]:[\\/])/;
+const HOOK_PROJECT_ANCHOR = /\b(?:projectDir|process\.cwd|CLAUDE_PROJECT_DIR|CODEX_PROJECT_DIR|input\.directory)\b/;
+
+function validateHookFile(projectDir: string, file: string): string | null {
+  const rel = relative(projectDir, file).split(sep).join("/");
+  const content = readText(file);
+  if (content === undefined || content.trim().length === 0) return `${rel}: vacío o ilegible`;
+  const err = transpileError(content);
+  if (err) return `${rel}: no transpila (${err})`;
+  if (hasGlobalPathReference(content)) {
+    return `${rel}: referencia rutas globales fuera del proyecto`;
+  }
+  if (HOOK_RAW_OUTSIDE_WRITE.test(content)) {
+    return `${rel}: escribe en una ruta absoluta/global fuera del proyecto`;
+  }
+  if (HOOK_WRITE_CALL.test(content) && !HOOK_PROJECT_ANCHOR.test(content)) {
+    return `${rel}: escribe archivos sin anclar la ruta al proyecto`;
+  }
+  return null;
+}
+
+function collectHookFiles(dir: string): string[] {
+  const files: string[] = [];
+  collectFilesByExtension(dir, new Set([".ts"]), files);
+  return files.sort();
+}
+
+function validateHookSet(projectDir: string, files: string[]): string | null {
+  for (const file of files) {
+    const error = validateHookFile(projectDir, file);
+    if (error) return error;
+  }
+  return null;
+}
+
 function checkHooks(projectDir: string, platform: WadPlatform): WadCheck {
   const id = "hooks";
   const label = "Hooks project-scoped";
   const paths = wadPaths(projectDir, platform);
 
   if (platform === "generic") {
+    const genericHooks = collectHookFiles(join(projectDir, ".agents", "hooks"));
+    const genericError = validateHookSet(projectDir, genericHooks);
+    if (genericError) return fail(id, label, `Hook inválido: ${genericError}`);
     return pass(id, label, "Plataforma generic sin hooks nativos.");
   }
 
@@ -230,9 +360,14 @@ function checkHooks(projectDir: string, platform: WadPlatform): WadCheck {
     if (!content.includes("export default")) {
       return fail(id, label, "El hook debe tener export default.");
     }
-    const err = transpileError(content);
-    if (err) return fail(id, label, `El hook no transpila: ${err}`);
-    return pass(id, label, "Hook presente, con export default y transpila correctamente.");
+    const hookFiles = Array.from(new Set([file, ...collectHookFiles(dirname(file))]));
+    const hookError = validateHookSet(projectDir, hookFiles);
+    if (hookError) return fail(id, label, `Hook inválido: ${hookError}`);
+    return pass(
+      id,
+      label,
+      `Hook principal con export default y ${hookFiles.length} hook(s) transpilan sin escribir fuera del proyecto.`,
+    );
   }
 
   if (platform === "claude") {
@@ -280,18 +415,35 @@ function checkHooks(projectDir: string, platform: WadPlatform): WadCheck {
     const hookScript = join(projectDir, ".claude", "hooks", "wad-hook.ts");
     const content = readText(hookScript);
     if (content === undefined) return fail(id, label, `Falta el script de hook: ${hookScript}`);
-    const err = transpileError(content);
-    if (err) return fail(id, label, `El script de hook no transpila: ${err}`);
-    return pass(id, label, "settings.json con SessionStart wad-hook.ts y script válido.");
+    const hookFiles = Array.from(new Set([hookScript, ...collectHookFiles(join(projectDir, ".claude", "hooks"))]));
+    const hookError = validateHookSet(projectDir, hookFiles);
+    if (hookError) return fail(id, label, `Hook inválido: ${hookError}`);
+    return pass(
+      id,
+      label,
+      `settings.json con SessionStart wad-hook.ts y ${hookFiles.length} hook(s) válidos que no escriben fuera del proyecto.`,
+    );
   }
 
   const hookFile = paths.hooksPath as string;
   const content = readText(hookFile);
   if (content === undefined) return fail(id, label, `Falta el hook: ${hookFile}`);
-  const err = transpileError(content);
-  if (err) return fail(id, label, `El hook no transpila: ${err}`);
-  return pass(id, label, "Hook de Codex presente y transpila correctamente.");
+  const hookFiles = Array.from(new Set([hookFile, ...collectHookFiles(dirname(hookFile))]));
+  const hookError = validateHookSet(projectDir, hookFiles);
+  if (hookError) return fail(id, label, `Hook inválido: ${hookError}`);
+  return pass(id, label, `Hook de Codex y ${hookFiles.length} hook(s) transpilan sin escribir fuera del proyecto.`);
 }
+
+const REPORT_SESSION_EVIDENCE = [
+  /\b(?:sessionId|session_id|session|sesión)\s*[:=#-]\s*["']?[A-Za-z0-9][A-Za-z0-9_.:-]{3,}/i,
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/i,
+  /\b(?:evidenceId|evidenceIds|eventId|eventIds|findingId|finding)\s*[:=#-]\s*["']?[A-Za-z0-9][A-Za-z0-9_.:-]{3,}/i,
+  /\bseqs?\s*[:=#-]\s*\d+/i,
+];
+const REPORT_LOCATION = /\b[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+|\b[A-Za-z0-9_-]+\.(?:ts|tsx|js|jsx|mjs|cjs|md|json|toml|ya?ml|py|go|rs|sh|log|env)\b/;
+const REPORT_TOOL = /\b(?:tool|herramienta|comando|command|bash|shell|file_edit|file_read|grep|explore|subagent|wad-hooks\.log|bun\s+(?:test|run)|typecheck|tests?|build|lectura|edici\u00f3n|escritura)\b/i;
+const REPORT_PROPOSAL_CLASS = /\b(?:kind|tipo)\s*[:=]\s*["']?(?:agent|agente|skill|hook)\b/i;
+const REPORT_PROPOSAL_CONTEXT = /(?:\b(?:proposal|propuesta|mejora|improvement)\b[^\n]{0,120}\b(?:agent|agente|skill|hook)\b|\b(?:agent|agente|skill|hook)\b[^\n]{0,120}\b(?:proposal|propuesta|mejora|improvement)\b)/i;
 
 function checkReport(projectDir: string): WadCheck {
   const id = "report";
@@ -302,7 +454,57 @@ function checkReport(projectDir: string): WadCheck {
   if (content.trim().length < 80) {
     return fail(id, label, "docs/wad/process-report.md tiene menos de 80 caracteres.");
   }
-  return pass(id, label, "docs/wad/process-report.md presente y con contenido suficiente.");
+  const missing: string[] = [];
+  if (!REPORT_SESSION_EVIDENCE.some((pattern) => pattern.test(content))) {
+    missing.push("referencia a sessionId/evidenceId/seq real");
+  }
+  if (!REPORT_LOCATION.test(content)) missing.push("ubicación concreta (archivo/ruta)");
+  if (!REPORT_TOOL.test(content)) missing.push("herramienta o comando observado");
+  if (!REPORT_PROPOSAL_CLASS.test(content) && !REPORT_PROPOSAL_CONTEXT.test(content)) {
+    missing.push("propuesta clasificada como agent|skill|hook");
+  }
+  if (missing.length > 0) {
+    return fail(id, label, `docs/wad/process-report.md incompleto; falta: ${missing.join(", ")}.`);
+  }
+  return pass(
+    id,
+    label,
+    "docs/wad/process-report.md cita evidencia real, un hallazgo con ubicación/herramienta y una propuesta clasificada.",
+  );
+}
+
+function checkLearning(projectDir: string): WadCheck {
+  const id = "learning";
+  const label = "Ledger de aprendizaje WAD";
+  const loaded = loadLearningLedger(projectDir);
+  if (loaded.exists) {
+    if (!loaded.valid) {
+      return fail(
+        id,
+        label,
+        `Ledger inválido en ${WAD_LEARNING_RELATIVE}: ${loaded.errors.slice(0, 4).join("; ")}`,
+      );
+    }
+    const entries = loaded.ledger.entries;
+    return pass(
+      id,
+      label,
+      `Ledger válido en ${WAD_LEARNING_RELATIVE} con ${entries.length} propuesta(s) project-scoped y sin secretos.`,
+    );
+  }
+  const verdictPath = join(projectDir, "docs", "wad", "wad-verdict.md");
+  if (existsSync(verdictPath)) {
+    return fail(
+      id,
+      label,
+      `Falta ${WAD_LEARNING_RELATIVE} en el flujo completo wad:improve; registra el ciclo con analyze_session_process y el ledger antes de cerrar.`,
+    );
+  }
+  return pass(
+    id,
+    label,
+    `Sin ledger todavía; en el flujo wad:improve registra las propuestas en ${WAD_LEARNING_RELATIVE}.`,
+  );
 }
 
 function checkScope(projectDir: string, platform: WadPlatform): WadCheck {
@@ -464,6 +666,7 @@ export function evaluateWad(opts: { projectDir: string; platform?: WadPlatform }
     checkSkills(projectDir, platform),
     checkHooks(projectDir, platform),
     checkReport(projectDir),
+    checkLearning(projectDir),
     checkScope(projectDir, platform),
     checkSecrets(projectDir),
     checkIdempotency(projectDir, platform),
