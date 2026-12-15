@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { WorkspaceWatcher } from "./capture/watcher";
 import { createMcpServer } from "./server/mcp";
 import { startHttpServer } from "./server/http";
-import { installForPlatform, type Platform } from "./install";
+import { formatDoctorReport, runDoctor } from "./server/doctor";
+import { installForPlatform, type McpTransport, type Platform } from "./install";
 import { detectWadPlatform, type WadPlatform } from "./wad/platform";
 import { installWad } from "./wad/install";
 import { evaluateWad } from "./wad/evaluator";
@@ -122,6 +123,21 @@ async function main() {
     return;
   }
 
+  if (command === "doctor") {
+    const report = await runDoctor({
+      url: getFlag(args, "--url"),
+      token: authToken,
+      projectDir: getFlag(args, "--project"),
+    });
+    if (hasFlag(args, "--json")) {
+      console.log(JSON.stringify(report, null, 2));
+    } else {
+      console.log(formatDoctorReport(report));
+    }
+    process.exitCode = report.ok ? 0 : 1;
+    return;
+  }
+
   if (command === "install") {
     const target = args[1];
     const platforms: Platform[] =
@@ -133,7 +149,7 @@ async function main() {
     if (platforms.length === 0) {
       console.error(`Unknown install platform: ${target ?? "(missing)"}`);
       console.error(
-        "Usage: bun run src/cli.ts install <pi|claude|opencode|all> [--dry-run] [--project] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]",
+        "Usage: bun run src/cli.ts install <pi|claude|opencode|all> [--dry-run] [--project] [--mcp] [--transport stdio|http] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]",
       );
       process.exit(1);
     }
@@ -143,6 +159,13 @@ async function main() {
     const homeDir = getFlag(args, "--home");
     const configDir = getFlag(args, "--config-dir");
     const url = getFlag(args, "--url");
+    const mcp = hasFlag(args, "--mcp");
+    const transportFlag = getFlag(args, "--transport");
+    if (hasFlag(args, "--transport") && transportFlag !== "stdio" && transportFlag !== "http") {
+      console.error(`Unknown transport: ${transportFlag ?? "(missing)"} (use stdio|http)`);
+      process.exit(1);
+    }
+    const transport = transportFlag as McpTransport | undefined;
 
     for (const platform of platforms) {
       const result = installForPlatform(platform, {
@@ -152,6 +175,8 @@ async function main() {
         dryRun,
         project,
         configDir,
+        mcp,
+        transport,
       });
       console.log(`[install] ${platform}`);
       for (const action of result.actions) {
@@ -236,11 +261,12 @@ async function main() {
   }
 
   console.error(`Unknown command: ${command}`);
-  console.error("Usage: bun run src/cli.ts [serve|--stdio|install|wad] [options]");
+  console.error("Usage: bun run src/cli.ts [serve|--stdio|install|doctor|wad] [options]");
   console.error("  serve [--port 4317] [--host 127.0.0.1] [--db path] [--token secret] [--watch dir]");
   console.error(
-    "  install <pi|claude|opencode|all> [--dry-run] [--project] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]",
+    "  install <pi|claude|opencode|all> [--dry-run] [--project] [--mcp] [--transport stdio|http] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]",
   );
+  console.error("  doctor [--url URL] [--token TOKEN] [--project DIR] [--json]");
   console.error("  wad detect [--project DIR] [--json]");
   console.error("  wad install [--platform P] [--project DIR] [--dry-run]");
   console.error("  wad evaluate [--project DIR] [--platform P] [--json]");
