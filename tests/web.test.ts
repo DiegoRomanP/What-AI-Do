@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startHttpServer, type RunningHttpServer } from "../src/server/http";
@@ -66,6 +66,42 @@ describe("built web viewer", () => {
 
     const viewer = await (await fetch(`${running.url}/`)).text();
     expect(viewer).toContain('href="/sessions"');
+  });
+
+  test("delete controls use a native dialog, toasts, and non-overlapping session actions", async () => {
+    const distDir = join(process.cwd(), "dist", "web");
+    const appBundle = readFileSync(join(distDir, "app.js"), "utf8");
+    const sessionsBundle = readFileSync(join(distDir, "sessions.js"), "utf8");
+    const cssFile = readFileSync(join(distDir, "styles.css"), "utf8");
+    const viewerHtml = readFileSync(join(distDir, "index.html"), "utf8");
+    const sessionsHtml = readFileSync(join(distDir, "sessions.html"), "utf8");
+
+    expect(viewerHtml).toContain('<svg class="brand-mark"');
+    expect(viewerHtml).toContain('id="delete-session-btn"');
+    expect(viewerHtml).toContain('aria-label="Delete this interaction"');
+    expect(sessionsHtml).toContain('class="sessions-title-group"');
+    expect(sessionsHtml).toContain('id="delete-all-btn"');
+    expect(sessionsHtml).toContain("<svg");
+    expect(viewerHtml).not.toContain("🗑");
+    expect(sessionsHtml).not.toContain("🗑");
+
+    for (const bundle of [appBundle, sessionsBundle]) {
+      expect(bundle).toContain("<dialog");
+      expect(bundle).toContain("confirm-dialog");
+      expect(bundle).toContain("toast-region");
+      expect(bundle).not.toContain("window.confirm");
+    }
+    expect(sessionsBundle).toContain("session-actions");
+
+    expect(cssFile).toContain(".session-actions");
+    expect(cssFile).toContain("dialog.confirm-dialog");
+    expect(cssFile).toContain("dialog.confirm-dialog::backdrop");
+    expect(cssFile).toContain(".toast-region");
+    expect(cssFile).toContain(".session-list > li:hover .session-delete");
+    expect(cssFile).toContain(".session-list > li:focus-within .session-delete");
+    expect(cssFile).toContain("@media (hover: none)");
+    expect(cssFile).not.toContain(".session-row:hover + .session-delete");
+    expect(cssFile).not.toContain("position: absolute;\n  right: 10px;");
   });
 
   test("built viewer supports subagent branches and hierarchical sessions", async () => {

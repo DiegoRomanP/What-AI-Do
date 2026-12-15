@@ -74,15 +74,25 @@ export class InspectorDrawer {
     return { sessionId: owningSessionId, eventId: this.currentEventId };
   }
 
-  async open(sessionId: string, node: GraphNode): Promise<void> {
+  getCurrentNode(): GraphNode | null {
+    return this.currentNode;
+  }
+
+  evictEvent(sessionId: string, eventId: string): void {
+    this.eventCache.delete(`${sessionId}:${eventId}`);
+  }
+
+  async open(sessionId: string, node: GraphNode, eventId?: string): Promise<void> {
+    const initialEventId =
+      eventId && node.eventIds.includes(eventId) ? eventId : node.primaryEventId;
     this.currentSessionId = sessionId;
     this.currentNode = node;
-    this.currentEventId = node.primaryEventId;
+    this.currentEventId = initialEventId;
     this.drawerEl.classList.remove("hidden");
 
     this.renderHeader(node);
     this.renderTabs(node);
-    await this.loadAndRenderEvent(sessionId, node.primaryEventId, node);
+    await this.loadAndRenderEvent(sessionId, initialEventId, node);
   }
 
   private renderHeader(node: GraphNode): void {
