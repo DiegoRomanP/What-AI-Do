@@ -67,6 +67,10 @@ export function confirmDestructiveAction(
   options: ConfirmDestructiveActionOptions,
 ): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const restoreFocus = (): void => {
+      if (trigger && trigger.isConnected) trigger.focus();
+    };
     const template = document.createElement("template");
     template.innerHTML = `
       <dialog class="confirm-dialog">
@@ -117,6 +121,7 @@ export function confirmDestructiveAction(
       settled = true;
       if (dialog.open) dialog.close();
       dialog.remove();
+      restoreFocus();
       resolve(result);
     };
 
@@ -149,6 +154,7 @@ export function confirmDestructiveAction(
           settled = true;
           if (dialog.open) dialog.close();
           dialog.remove();
+          restoreFocus();
           resolve(true);
         })
         .catch((err: unknown) => {
@@ -176,6 +182,6 @@ export function confirmDestructiveAction(
 
     document.body.appendChild(dialog);
     dialog.showModal();
-    confirmBtn.focus();
+    cancelBtn.focus();
   });
 }

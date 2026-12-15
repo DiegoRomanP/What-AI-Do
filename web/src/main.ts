@@ -25,6 +25,7 @@ let currentLayout: LayoutMode = "wrapped";
 let currentGraph: CompiledGraph | null = null;
 let selectedNodeId: string | null = null;
 let sessionEventSource: EventSource | null = null;
+let sessionStreamSessionId: string | null = null;
 let globalEventSource: EventSource | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -108,6 +109,7 @@ async function fetchSessions(): Promise<void> {
   if (!res.ok) return;
   const data = (await res.json()) as { sessions: TraceSession[] };
   sessions = data.sessions;
+  const previousActive = activeSessionId;
 
   // A deleted (or otherwise vanished) session must not stay active.
   if (activeSessionId && !sessions.some((s) => s.id === activeSessionId)) {
@@ -120,6 +122,24 @@ async function fetchSessions(): Promise<void> {
       activeSessionId = urlSession;
     } else if (sessions.length > 0) {
       activeSessionId = sessions[0].id;
+    }
+  }
+  if (activeSessionId !== previousActive) {
+    selectNode(null);
+    if (activeSessionId) {
+      const url = new URL(window.location.href);
+      url.searchParams.set("session", activeSessionId);
+      window.history.replaceState({}, "", url.toString());
+      connectSessionStream(activeSessionId);
+    } else {
+      if (sessionEventSource) {
+        sessionEventSource.close();
+        sessionEventSource = null;
+      }
+      sessionStreamSessionId = null;
+      const url = new URL(window.location.href);
+      url.searchParams.delete("session");
+      window.history.replaceState({}, "", url.toString());
     }
   }
   renderSessionOptions();
@@ -164,6 +184,7 @@ function connectSessionStream(sessionId: string): void {
     sessionEventSource.close();
     sessionEventSource = null;
   }
+  sessionStreamSessionId = sessionId;
   const es = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/stream`);
   es.addEventListener("open", () => {
     livePill.classList.add("connected");
@@ -422,7 +443,7 @@ async function boot(): Promise<void> {
   connectGlobalStream();
   await fetchSessions();
   if (activeSessionId) {
-    connectSessionStream(activeSessionId);
+    if (sessionStreamSessionId !== activeSessionId) connectSessionStream(activeSessionId);
     await loadGraph(true);
   } else {
     emptyState.classList.remove("hidden");

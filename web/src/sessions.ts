@@ -169,6 +169,7 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   const time = el("time", "session-time", timeAgo(s.updatedAt));
   time.dateTime = new Date(s.updatedAt).toISOString();
   time.title = absolute.format(s.updatedAt);
+  time.dataset.sessionId = s.id;
 
   link.append(status, main, stats, time);
 
@@ -278,8 +279,17 @@ function connect(): void {
 }
 
 document.getElementById("retry-btn")?.addEventListener("click", () => void load());
-// Relative timestamps go stale without new events.
-setInterval(() => sessions.length > 0 && render(), 30_000);
+// Relative timestamps go stale without new events; update them in place so
+// keyboard focus inside the list is preserved.
+setInterval(() => {
+  if (sessions.length === 0) return;
+  for (const s of sessions) {
+    const timeEl = list.querySelector<HTMLTimeElement>(
+      `time.session-time[data-session-id="${CSS.escape(s.id)}"]`,
+    );
+    if (timeEl) timeEl.textContent = timeAgo(s.updatedAt);
+  }
+}, 30_000);
 
 connect();
 void load();

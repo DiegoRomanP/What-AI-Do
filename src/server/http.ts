@@ -73,12 +73,18 @@ const FALLBACK_HTML = `<!doctype html>
 </body>
 </html>`;
 
-const OAUTH_UNSUPPORTED_PATHS = new Set([
+const OAUTH_UNSUPPORTED_PREFIXES = [
   "/.well-known/oauth-protected-resource",
   "/.well-known/oauth-authorization-server",
   "/.well-known/openid-configuration",
-  "/register",
-]);
+];
+
+function isUnsupportedOAuthPath(pathname: string): boolean {
+  if (pathname === "/register") return true;
+  return OAUTH_UNSUPPORTED_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 const OAUTH_UNSUPPORTED_BODY = {
   error: "OAuth not supported; use Bearer token authentication",
@@ -615,7 +621,7 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
       // Explicitly reject OAuth discovery/registration before the auth gate so
       // MCP clients do not enter a Dynamic Client Registration flow on 401.
-      if (OAUTH_UNSUPPORTED_PATHS.has(pathname)) {
+      if (isUnsupportedOAuthPath(pathname)) {
         return Response.json(OAUTH_UNSUPPORTED_BODY, { status: 404 });
       }
 

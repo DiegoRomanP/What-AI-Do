@@ -305,8 +305,9 @@ function checkSkills(projectDir: string, _platform: WadPlatform): WadCheck {
   return pass(id, label, "Skills find-skills, wad-improve y wad-review presentes.");
 }
 
-const HOOK_WRITE_CALL = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|mkdirSync|mkdir|rmSync|rm|unlinkSync|unlink|renameSync|rename|copyFileSync|copyFile)\s*\(/;
-const HOOK_RAW_OUTSIDE_WRITE = /\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|mkdirSync|mkdir|rmSync|rm|unlinkSync|unlink|renameSync|rename|copyFileSync|copyFile)\s*\(\s*["'`](?:\/|~|[A-Za-z]:[\\/])/;
+const HOOK_WRITE_CALL = /(?:\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|mkdirSync|mkdir|rmSync|rm|unlinkSync|unlink|renameSync|rename|copyFileSync|copyFile|openSync|open|truncateSync|truncate|symlinkSync|symlink)\s*\(|\bBun\.(?:write|file)\s*\()/;
+const HOOK_RAW_OUTSIDE_WRITE = /(?:\b(?:writeFileSync|writeFile|appendFileSync|appendFile|createWriteStream|mkdirSync|mkdir|rmSync|rm|unlinkSync|unlink|renameSync|rename|copyFileSync|copyFile|openSync|open|truncateSync|truncate|symlinkSync|symlink)\s*\(\s*["'`](?:\/|~|[A-Za-z]:[\\/])|\bBun\.(?:write|file)\s*\(\s*["'`](?:\/|~|[A-Za-z]:[\\/]))/;
+const HOOK_ABSOLUTE_PATH_LITERAL = /["'`](?:\/(?:tmp|home|etc|var|usr|opt|root|private|mnt|srv)(?:\/|["'`])|~\/|[A-Za-z]:[\\/])/;
 const HOOK_PROJECT_ANCHOR = /\b(?:projectDir|process\.cwd|CLAUDE_PROJECT_DIR|CODEX_PROJECT_DIR|input\.directory)\b/;
 
 function validateHookFile(projectDir: string, file: string): string | null {
@@ -318,8 +319,8 @@ function validateHookFile(projectDir: string, file: string): string | null {
   if (hasGlobalPathReference(content)) {
     return `${rel}: referencia rutas globales fuera del proyecto`;
   }
-  if (HOOK_RAW_OUTSIDE_WRITE.test(content)) {
-    return `${rel}: escribe en una ruta absoluta/global fuera del proyecto`;
+  if (HOOK_RAW_OUTSIDE_WRITE.test(content) || HOOK_ABSOLUTE_PATH_LITERAL.test(content)) {
+    return `${rel}: escribe o referencia una ruta absoluta/global fuera del proyecto`;
   }
   if (HOOK_WRITE_CALL.test(content) && !HOOK_PROJECT_ANCHOR.test(content)) {
     return `${rel}: escribe archivos sin anclar la ruta al proyecto`;
@@ -548,7 +549,7 @@ function checkScope(projectDir: string, platform: WadPlatform): WadCheck {
   return pass(id, label, `Manifiesto válido con ${artifacts.length} artifacts dentro del proyecto.`);
 }
 
-function collectSkillFiles(dir: string, out: string[]): void {
+function collectArtifactFiles(dir: string, out: string[]): void {
   if (!existsSync(dir)) return;
   let entries: Dirent[];
   try {
@@ -560,8 +561,8 @@ function collectSkillFiles(dir: string, out: string[]): void {
     if (entry.name === "node_modules" || entry.name === ".git") continue;
     const full = join(dir, entry.name);
     if (entry.isDirectory()) {
-      collectSkillFiles(full, out);
-    } else if (entry.isFile() && entry.name === "SKILL.md") {
+      collectArtifactFiles(full, out);
+    } else if (entry.isFile()) {
       out.push(full);
     }
   }
@@ -600,21 +601,10 @@ function checkSecrets(projectDir: string): WadCheck {
     }
   }
 
-  const skillFiles: string[] = [];
-  collectSkillFiles(join(projectDir, ".agents", "skills"), skillFiles);
-  for (const file of skillFiles) candidates.add(file);
-
-  const docsDir = join(projectDir, "docs", "wad");
-  if (existsSync(docsDir)) {
-    try {
-      for (const entry of readdirSync(docsDir, { withFileTypes: true })) {
-        if (entry.isFile() && entry.name.endsWith(".md")) {
-          candidates.add(join(docsDir, entry.name));
-        }
-      }
-    } catch {
-      // ignore
-    }
+  for (const relDir of [".agents", ".pi", ".claude", ".opencode", ".codex", join("docs", "wad")]) {
+    const artifactFiles: string[] = [];
+    collectArtifactFiles(join(projectDir, relDir), artifactFiles);
+    for (const file of artifactFiles) candidates.add(file);
   }
 
   const findings: string[] = [];

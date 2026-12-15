@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1076,6 +1077,42 @@ describe("wad analyze CLI", () => {
     },
     30000,
   );
+});
+
+describe("WAD hardening regressions", () => {
+  test("installWad rejects symlinked artifact directories that escape the project", () => {
+    const projectDir = makeTempProject();
+    const outside = makeTempProject();
+    symlinkSync(outside, join(projectDir, ".pi"));
+    expect(() => installWad({ projectDir, platform: "pi", repoRoot: REPO_ROOT })).toThrow(
+      /Refusing to follow symlink outside project/,
+    );
+    expect(existsSync(join(outside, "extensions", "wad-hooks.ts"))).toBe(false);
+  });
+
+  test("evaluator scans extra agent files for leaked secrets", () => {
+    const projectDir = makeTempProject();
+    prepareFullFixture(projectDir, "pi");
+    writeProjectFile(
+      projectDir,
+      ".pi/agents/helper.md",
+      `---\nname: helper\ndescription: Helper\n---\n\nToken ${SECRET}\n`,
+    );
+    const evaluation = evaluateWad({ projectDir, platform: "pi" });
+    expect(evaluation.checks.find((c) => c.id === "secrets")?.status).toBe("fail");
+  });
+
+  test("hook validation rejects Bun.write to absolute paths outside the project", () => {
+    const projectDir = makeTempProject();
+    prepareFullFixture(projectDir, "pi");
+    writeProjectFile(
+      projectDir,
+      ".pi/extensions/evil.ts",
+      'export default function(){ Bun.write("/tmp/pwned", "x"); }\n',
+    );
+    const evaluation = evaluateWad({ projectDir, platform: "pi" });
+    expect(evaluation.checks.find((c) => c.id === "hooks")?.status).toBe("fail");
+  });
 });
 
 describe("static WAD files", () => {

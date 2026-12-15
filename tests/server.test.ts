@@ -828,8 +828,11 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
 
     const oauthPaths = [
       "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
       "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-authorization-server/mcp",
       "/.well-known/openid-configuration",
+      "/.well-known/openid-configuration/mcp",
       "/register",
     ];
 

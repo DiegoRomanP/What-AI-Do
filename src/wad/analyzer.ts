@@ -1402,10 +1402,9 @@ export function analyzeProcesses(options: AnalyzeProcessOptions): ProcessAnalysi
     if (hookResult.findings.length > 0) {
       findings.push(...hookResult.findings);
       metrics.errorCount += hookResult.errorCount;
+      const hookDenominator = metrics.totalEvents + hookResult.errorCount;
       metrics.errorRate =
-        metrics.totalEvents > 0
-          ? round(metrics.errorCount / metrics.totalEvents)
-          : 0;
+        hookDenominator > 0 ? round(metrics.errorCount / hookDenominator) : 0;
       metrics.slowSteps += hookResult.slowSteps;
       metrics.totalDurationMs = round(
         metrics.totalDurationMs + hookResult.totalDurationMs,

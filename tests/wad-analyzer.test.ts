@@ -893,6 +893,7 @@ describe("wad analyzer baselines and hooks log", () => {
       now: "2026-01-03T00:00:00.000Z",
     });
     expect(withHooks.metrics.errorCount).toBe(1);
+    expect(withHooks.metrics.errorRate).toBeLessThanOrEqual(1);
     expect(withHooks.metrics.slowSteps).toBe(1);
     expect(withHooks.metrics.totalDurationMs).toBe(15_000);
     const hookErrors = findingsByCategory(withHooks, "tool_error", "hook-session");

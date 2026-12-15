@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { detectWadPlatform, wadPaths, type WadPlatform } from "./platform";
 
 export const WAD_MANIFEST_RELATIVE = ".what-ai-do/wad-manifest.json";
@@ -36,12 +36,42 @@ function readIfExists(path: string): string | undefined {
   }
 }
 
+function assertPathInsideProject(projectDir: string, targetPath: string): void {
+  const lexicalRoot = resolve(projectDir);
+  const realRoot = realpathSync(lexicalRoot);
+  const absTarget = resolve(targetPath);
+  const rel = relative(lexicalRoot, absTarget);
+  if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) {
+    throw new Error(`Refusing to write outside project: ${targetPath}`);
+  }
+  let current = lexicalRoot;
+  for (const part of rel.split(sep)) {
+    current = join(current, part);
+    let stat;
+    try {
+      stat = lstatSync(current);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") break;
+      throw err;
+    }
+    if (stat.isSymbolicLink()) {
+      const realCurrent = realpathSync(current);
+      const realRel = relative(realRoot, realCurrent);
+      if (realRel.startsWith("..") || isAbsolute(realRel)) {
+        throw new Error(`Refusing to follow symlink outside project: ${current}`);
+      }
+    }
+  }
+}
+
 function planWrite(
+  projectDir: string,
   targetPath: string,
   content: string,
   description: string,
   dryRun: boolean,
 ): WadInstallAction {
+  assertPathInsideProject(projectDir, targetPath);
   const existing = readIfExists(targetPath);
   if (existing === content) {
     return { kind: "skip", path: targetPath, description: `${description} (already up to date)` };
@@ -312,7 +342,7 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
       const rel = relative(sourceDir, sourceFile);
       const targetFile = join(targetDir, rel);
       const content = readFileSync(sourceFile, "utf8");
-      actions.push(planWrite(targetFile, content, `Skill ${skillName}: ${rel.split(sep).join("/")}`, dryRun));
+      actions.push(planWrite(projectDir, targetFile, content, `Skill ${skillName}: ${rel.split(sep).join("/")}`, dryRun));
       recordArtifact(targetFile);
     }
   }
@@ -329,7 +359,7 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
       });
     } else {
       const content = readFileSync(source, "utf8");
-      actions.push(planWrite(target, content, "Pi slash commands wad:*", dryRun));
+      actions.push(planWrite(projectDir, target, content, "Pi slash commands wad:*", dryRun));
       recordArtifact(target);
     }
   } else if (platform === "claude" || platform === "opencode" || platform === "codex") {
@@ -347,7 +377,7 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
         continue;
       }
       const content = readFileSync(source, "utf8");
-      actions.push(planWrite(target, content, `Command /wad:${commandName}`, dryRun));
+      actions.push(planWrite(projectDir, target, content, `Command /wad:${commandName}`, dryRun));
       recordArtifact(target);
     }
   }
@@ -357,7 +387,7 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
     const isCodex = platform === "codex";
     const target = join(paths.agentsDir, isCodex ? "wad-reviewer.toml" : "wad-reviewer.md");
     const content = isCodex ? agentToml() : agentMarkdown();
-    actions.push(planWrite(target, content, "Subagente wad-reviewer", dryRun));
+    actions.push(planWrite(projectDir, target, content, "Subagente wad-reviewer", dryRun));
     recordArtifact(target);
   }
 
@@ -365,15 +395,16 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
   if (platform === "pi") {
     const target = join(projectDir, ".pi", "extensions", "wad-hooks.ts");
     actions.push(
-      planWrite(target, piHooksScript(), "Pi hooks extension (session_start/tool_execution_start/tool_execution_end)", dryRun),
+      planWrite(projectDir, target, piHooksScript(), "Pi hooks extension (session_start/tool_execution_start/tool_execution_end)", dryRun),
     );
     recordArtifact(target);
   } else if (platform === "claude") {
     const hookScriptPath = join(projectDir, ".claude", "hooks", "wad-hook.ts");
-    actions.push(planWrite(hookScriptPath, claudeHookScript(), "Claude hook script (SessionStart)", dryRun));
+    actions.push(planWrite(projectDir, hookScriptPath, claudeHookScript(), "Claude hook script (SessionStart)", dryRun));
     recordArtifact(hookScriptPath);
 
     const settingsPath = join(projectDir, ".claude", "settings.json");
+    assertPathInsideProject(projectDir, settingsPath);
     const existingRaw = readIfExists(settingsPath);
     let invalidSettings = false;
     let settings: Record<string, unknown> | undefined;
@@ -464,13 +495,13 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
   } else if (platform === "opencode") {
     const target = join(projectDir, ".opencode", "plugin", "wad-hooks.ts");
     actions.push(
-      planWrite(target, opencodeHooksScript(), "OpenCode plugin hook (tool.execute.after)", dryRun),
+      planWrite(projectDir, target, opencodeHooksScript(), "OpenCode plugin hook (tool.execute.after)", dryRun),
     );
     recordArtifact(target);
   } else if (platform === "codex") {
     const target = join(projectDir, ".codex", "hooks", "wad-hook.ts");
     actions.push(
-      planWrite(target, codexHookScript(), "Codex hook script (experimental wiring)", dryRun),
+      planWrite(projectDir, target, codexHookScript(), "Codex hook script (experimental wiring)", dryRun),
     );
     notes.push(
       "Los hooks de Codex son experimentales: .codex/hooks/wad-hook.ts se instala como script autónomo y no se modifica .codex/config.toml.",
@@ -493,7 +524,7 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
   const manifestPath = join(projectDir, WAD_MANIFEST_RELATIVE);
   const manifestContent = `${JSON.stringify(manifest, null, 2)}\n`;
   actions.push(
-    planWrite(manifestPath, manifestContent, `WAD install manifest (${platform})`, dryRun),
+    planWrite(projectDir, manifestPath, manifestContent, `WAD install manifest (${platform})`, dryRun),
   );
 
   return { platform, actions, notes };
