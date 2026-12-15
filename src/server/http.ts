@@ -71,6 +71,68 @@ const FALLBACK_HTML = `<!doctype html>
 </body>
 </html>`;
 
+const OAUTH_UNSUPPORTED_PATHS = new Set([
+  "/.well-known/oauth-protected-resource",
+  "/.well-known/oauth-authorization-server",
+  "/.well-known/openid-configuration",
+  "/register",
+]);
+
+const OAUTH_UNSUPPORTED_BODY = {
+  error: "OAuth not supported; use Bearer token authentication",
+};
+
+const MCP_UNAUTHORIZED_BODY = {
+  jsonrpc: "2.0",
+  error: { code: -32001, message: "Unauthorized: valid Bearer token required" },
+  id: null,
+};
+
+const MCP_UNAUTHORIZED_HEADERS = {
+  "WWW-Authenticate": 'Bearer realm="mcp-what-ai-do"',
+};
+
+const LOCAL_ORIGIN_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function isLocalOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    return parsed.protocol === "http:" && LOCAL_ORIGIN_HOSTS.has(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function mcpCorsHeaders(req: Request): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Access-Control-Allow-Methods": "POST, GET, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers":
+      "Authorization, Content-Type, Accept, Mcp-Session-Id, MCP-Protocol-Version",
+    "Access-Control-Expose-Headers": "Mcp-Session-Id",
+    "Access-Control-Max-Age": "600",
+  };
+  const origin = req.headers.get("origin");
+  if (origin && isLocalOrigin(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Vary"] = "Origin";
+  }
+  return headers;
+}
+
+function withMcpCors(req: Request, response: Response): Response {
+  const origin = req.headers.get("origin");
+  if (!origin || !isLocalOrigin(origin)) return response;
+  const headers = new Headers(response.headers);
+  headers.set("Access-Control-Allow-Origin", origin);
+  headers.append("Vary", "Origin");
+  headers.set("Access-Control-Expose-Headers", "Mcp-Session-Id");
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 interface RawIngestEvent {
   type: EventType;
   source?: EventSource;
@@ -333,33 +395,101 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
   const getViewerBaseUrl = () => options.publicUrl ?? boundUrl;
 
   // Per-session MCP Streamable HTTP transports
-  const mcpTransports = new Map<string, WebStandardStreamableHTTPServerTransport>();
+  type McpSession = {
+    transport: WebStandardStreamableHTTPServerTransport;
+    server: ReturnType<typeof createMcpServer>;
+  };
+  const mcpSessions = new Map<string, McpSession>();
+
+  async function closeMcpSession(session: McpSession): Promise<void> {
+    try {
+      await session.transport.close();
+    } catch {
+      // Transport may already be closed.
+    }
+    try {
+      await session.server.close();
+    } catch {
+      // Server may already be closed.
+    }
+  }
 
   async function handleMcpRequest(req: Request): Promise<Response> {
+    if (req.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: mcpCorsHeaders(req) });
+    }
+
     const existingSessionId = req.headers.get("mcp-session-id");
     if (existingSessionId) {
-      const existingTransport = mcpTransports.get(existingSessionId);
-      if (!existingTransport) {
-        return Response.json(
-          {
-            jsonrpc: "2.0",
-            error: { code: -32000, message: "Unknown MCP session ID" },
-            id: null,
-          },
-          { status: 404 },
+      const existing = mcpSessions.get(existingSessionId);
+      if (!existing) {
+        return withMcpCors(
+          req,
+          Response.json(
+            {
+              jsonrpc: "2.0",
+              error: { code: -32000, message: "Unknown MCP session ID" },
+              id: null,
+            },
+            { status: 404 },
+          ),
         );
       }
-      return existingTransport.handleRequest(req);
+      try {
+        const response = await existing.transport.handleRequest(req);
+        if (req.method === "DELETE") {
+          mcpSessions.delete(existingSessionId);
+          await closeMcpSession(existing);
+        }
+        return withMcpCors(req, response);
+      } catch (error) {
+        mcpSessions.delete(existingSessionId);
+        await closeMcpSession(existing);
+        return withMcpCors(
+          req,
+          Response.json(
+            {
+              jsonrpc: "2.0",
+              error: {
+                code: -32000,
+                message: `MCP request failed: ${error instanceof Error ? error.message : String(error)}`,
+              },
+              id: null,
+            },
+            { status: 400 },
+          ),
+        );
+      }
+    }
+
+    if (req.method === "GET") {
+      return withMcpCors(
+        req,
+        Response.json(
+          {
+            jsonrpc: "2.0",
+            error: {
+              code: -32000,
+              message: "Method not allowed: GET /mcp requires an mcp-session-id",
+            },
+            id: null,
+          },
+          { status: 405, headers: { Allow: "POST, DELETE" } },
+        ),
+      );
     }
 
     if (req.method !== "POST") {
-      return Response.json(
-        {
-          jsonrpc: "2.0",
-          error: { code: -32000, message: "MCP session ID required for non-POST requests" },
-          id: null,
-        },
-        { status: 400 },
+      return withMcpCors(
+        req,
+        Response.json(
+          {
+            jsonrpc: "2.0",
+            error: { code: -32000, message: "MCP session ID required for non-POST requests" },
+            id: null,
+          },
+          { status: 400, headers: { Allow: "POST, DELETE" } },
+        ),
       );
     }
 
@@ -367,10 +497,14 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
       sessionIdGenerator: () => crypto.randomUUID(),
       enableJsonResponse: true,
       onsessioninitialized: (sid) => {
-        mcpTransports.set(sid, transport);
+        mcpSessions.set(sid, { transport, server: mcpServer });
       },
       onsessionclosed: (sid) => {
-        mcpTransports.delete(sid);
+        const session = mcpSessions.get(sid);
+        mcpSessions.delete(sid);
+        if (session) {
+          void session.server.close().catch(() => {});
+        }
       },
     });
     const mcpServer = createMcpServer({
@@ -378,8 +512,35 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
       bus,
       viewerBaseUrl: getViewerBaseUrl,
     });
-    await mcpServer.connect(transport);
-    return transport.handleRequest(req);
+    try {
+      await mcpServer.connect(transport);
+      const response = await transport.handleRequest(req);
+      // Probes and malformed POSTs never initialize a session; release the
+      // transport/server pair immediately so they do not leak in memory.
+      if (transport.sessionId === undefined) {
+        await closeMcpSession({ transport, server: mcpServer });
+      }
+      return withMcpCors(req, response);
+    } catch (error) {
+      if (transport.sessionId !== undefined) {
+        mcpSessions.delete(transport.sessionId);
+      }
+      await closeMcpSession({ transport, server: mcpServer });
+      return withMcpCors(
+        req,
+        Response.json(
+          {
+            jsonrpc: "2.0",
+            error: {
+              code: -32700,
+              message: `Invalid MCP request: ${error instanceof Error ? error.message : String(error)}`,
+            },
+            id: null,
+          },
+          { status: 400 },
+        ),
+      );
+    }
   }
 
   function serveStatic(pathname: string): Response {
@@ -437,6 +598,17 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
         });
       }
 
+      // Explicitly reject OAuth discovery/registration before the auth gate so
+      // MCP clients do not enter a Dynamic Client Registration flow on 401.
+      if (OAUTH_UNSUPPORTED_PATHS.has(pathname)) {
+        return Response.json(OAUTH_UNSUPPORTED_BODY, { status: 404 });
+      }
+
+      // CORS preflight for the Streamable HTTP endpoint must work without auth.
+      if (pathname === "/mcp" && req.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: mcpCorsHeaders(req) });
+      }
+
       // Exchange ?token=... query param on UI routes for an HttpOnly cookie and redirect cleanly
       if (authToken && req.method === "GET" && !pathname.startsWith("/api/") && pathname !== "/mcp") {
         const queryToken = url.searchParams.get("token");
@@ -454,6 +626,15 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
       }
 
       if (!isAuthorizedRequest(req, authToken)) {
+        if (pathname === "/mcp") {
+          return withMcpCors(
+            req,
+            Response.json(MCP_UNAUTHORIZED_BODY, {
+              status: 401,
+              headers: MCP_UNAUTHORIZED_HEADERS,
+            }),
+          );
+        }
         return Response.json({ error: "Unauthorized" }, { status: 401 });
       }
 
@@ -821,10 +1002,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
     url: boundUrl,
     port: resolvedPort,
     stop: () => {
-      for (const transport of mcpTransports.values()) {
-        transport.close().catch(() => {});
+      for (const session of mcpSessions.values()) {
+        session.transport.close().catch(() => {});
+        session.server.close().catch(() => {});
       }
-      mcpTransports.clear();
+      mcpSessions.clear();
       server.stop(true);
     },
   };

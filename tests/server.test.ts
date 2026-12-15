@@ -479,4 +479,284 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       store.close();
     }
   });
+
+  test("returns explicit 404 JSON for OAuth discovery and registration routes even when authToken is active", async () => {
+    const store = new TraceStore(":memory:");
+    const srv = startHttpServer({
+      store,
+      bus: new TraceBus(),
+      port: 0,
+      host: "127.0.0.1",
+      authToken: "discovery-token",
+    });
+
+    const oauthPaths = [
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/openid-configuration",
+      "/register",
+    ];
+
+    try {
+      for (const path of oauthPaths) {
+        for (const method of ["GET", "POST"]) {
+          const res = await fetch(`${srv.url}${path}`, { method });
+          expect(res.status).toBe(404);
+          expect(await res.json()).toEqual({
+            error: "OAuth not supported; use Bearer token authentication",
+          });
+        }
+      }
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("/mcp unauthorized responses return Bearer challenge and JSON-RPC error while REST keeps plain 401", async () => {
+    const store = new TraceStore(":memory:");
+    const srv = startHttpServer({
+      store,
+      bus: new TraceBus(),
+      port: 0,
+      host: "127.0.0.1",
+      authToken: "auth-contract-token",
+    });
+
+    try {
+      const mcpPost = await fetch(`${srv.url}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(mcpPost.status).toBe(401);
+      expect(mcpPost.headers.get("www-authenticate")).toBe('Bearer realm="mcp-what-ai-do"');
+      expect(await mcpPost.json()).toEqual({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Unauthorized: valid Bearer token required" },
+        id: null,
+      });
+
+      const mcpGet = await fetch(`${srv.url}/mcp`);
+      expect(mcpGet.status).toBe(401);
+      expect(mcpGet.headers.get("www-authenticate")).toBe('Bearer realm="mcp-what-ai-do"');
+
+      const rest = await fetch(`${srv.url}/api/sessions`);
+      expect(rest.status).toBe(401);
+      expect(rest.headers.get("www-authenticate")).toBeNull();
+      expect(await rest.json()).toEqual({ error: "Unauthorized" });
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("GET /mcp without session returns 405 and OPTIONS returns controlled local CORS headers", async () => {
+    const store = new TraceStore(":memory:");
+    const srv = startHttpServer({
+      store,
+      bus: new TraceBus(),
+      port: 0,
+      host: "127.0.0.1",
+    });
+
+    try {
+      const getRes = await fetch(`${srv.url}/mcp`);
+      expect(getRes.status).toBe(405);
+      expect(getRes.headers.get("allow")).toBe("POST, DELETE");
+      const getBody = (await getRes.json()) as { jsonrpc: string; error: { code: number } };
+      expect(getBody.jsonrpc).toBe("2.0");
+
+      const optionsRes = await fetch(`${srv.url}/mcp`, {
+        method: "OPTIONS",
+        headers: {
+          origin: "http://localhost:3000",
+          "access-control-request-method": "POST",
+          "access-control-request-headers": "content-type, mcp-session-id, authorization",
+        },
+      });
+      expect(optionsRes.status).toBe(204);
+      expect(optionsRes.headers.get("access-control-allow-origin")).toBe("http://localhost:3000");
+      expect(optionsRes.headers.get("access-control-expose-headers")).toContain("Mcp-Session-Id");
+      expect(optionsRes.headers.get("access-control-allow-methods")).toContain("POST");
+      expect(optionsRes.headers.get("access-control-allow-methods")).toContain("DELETE");
+      const allowedHeaders = optionsRes.headers.get("access-control-allow-headers") ?? "";
+      expect(allowedHeaders).toContain("Authorization");
+      expect(allowedHeaders).toContain("Mcp-Session-Id");
+
+      const foreignPreflight = await fetch(`${srv.url}/mcp`, {
+        method: "OPTIONS",
+        headers: { origin: "https://evil.example" },
+      });
+      expect(foreignPreflight.status).toBe(204);
+      expect(foreignPreflight.headers.get("access-control-allow-origin")).toBeNull();
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("Streamable HTTP MCP works without authToken (initialize, tools/list, callTool)", async () => {
+    const store = new TraceStore(":memory:");
+    const srv = startHttpServer({
+      store,
+      bus: new TraceBus(),
+      port: 0,
+      host: "127.0.0.1",
+    });
+
+    try {
+      const transport = new StreamableHTTPClientTransport(new URL(`${srv.url}/mcp`));
+      const client = new Client({ name: "test-mcp-client-no-auth", version: "1.0.0" });
+      await client.connect(transport);
+
+      const { tools } = await client.listTools();
+      expect(tools.length).toBe(12);
+      expect(tools.map((tool) => tool.name)).toContain("get_session_graph");
+
+      const startResult = await client.callTool({
+        name: "start_session",
+        arguments: { title: "No Auth HTTP Session", agentName: "pi" },
+      });
+      const startJson = JSON.parse(
+        (startResult.content as Array<{ type: string; text: string }>)[0].text,
+      ) as { sessionId: string };
+      expect(startJson.sessionId).toBeTruthy();
+
+      const thoughtResult = await client.callTool({
+        name: "log_thought",
+        arguments: { sessionId: startJson.sessionId, summary: "No auth call tool works" },
+      });
+      const thoughtJson = JSON.parse(
+        (thoughtResult.content as Array<{ type: string; text: string }>)[0].text,
+      ) as { ok: boolean; eventId: string };
+      expect(thoughtJson.ok).toBe(true);
+
+      await client.close();
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("DELETE /mcp closes a known session cleanly and rejects reuse", async () => {
+    const store = new TraceStore(":memory:");
+    const srv = startHttpServer({
+      store,
+      bus: new TraceBus(),
+      port: 0,
+      host: "127.0.0.1",
+      authToken: "delete-session-token",
+    });
+
+    const headers = {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      authorization: "Bearer delete-session-token",
+    };
+
+    try {
+      const initRes = await fetch(`${srv.url}/mcp`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "raw-mcp-test", version: "1.0.0" },
+          },
+        }),
+      });
+      expect(initRes.status).toBe(200);
+      const sessionId = initRes.headers.get("mcp-session-id");
+      expect(sessionId).toBeTruthy();
+
+      const deleteRes = await fetch(`${srv.url}/mcp`, {
+        method: "DELETE",
+        headers: { ...headers, "mcp-session-id": sessionId! },
+      });
+      expect(deleteRes.status).toBe(200);
+
+      const reuseRes = await fetch(`${srv.url}/mcp`, {
+        method: "POST",
+        headers: { ...headers, "mcp-session-id": sessionId! },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }),
+      });
+      expect(reuseRes.status).toBe(404);
+      const reuseBody = (await reuseRes.json()) as { error: { message: string } };
+      expect(reuseBody.error.message).toContain("Unknown MCP session");
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("malformed or probe POSTs to /mcp never initialize a session and still allow a clean handshake", async () => {
+    const store = new TraceStore(":memory:");
+    const srv = startHttpServer({
+      store,
+      bus: new TraceBus(),
+      port: 0,
+      host: "127.0.0.1",
+    });
+
+    const baseHeaders = {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    };
+
+    try {
+      const invalidBodies = [
+        "{not json",
+        "[]",
+        JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+        JSON.stringify({ jsonrpc: "2.0", id: 2, method: "server/discover", params: {} }),
+      ];
+      for (const body of invalidBodies) {
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const res = await fetch(`${srv.url}/mcp`, {
+            method: "POST",
+            headers: baseHeaders,
+            body,
+          });
+          expect(res.status).toBeGreaterThanOrEqual(400);
+          expect(res.headers.get("mcp-session-id")).toBeNull();
+          await res.text();
+        }
+      }
+
+      // No probe leaked a session: GET still reports 405 and a fresh initialize works.
+      expect((await fetch(`${srv.url}/mcp`)).status).toBe(405);
+
+      const initRes = await fetch(`${srv.url}/mcp`, {
+        method: "POST",
+        headers: baseHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2025-03-26",
+            capabilities: {},
+            clientInfo: { name: "cleanup-test", version: "1.0.0" },
+          },
+        }),
+      });
+      expect(initRes.status).toBe(200);
+      const sessionId = initRes.headers.get("mcp-session-id");
+      expect(sessionId).toBeTruthy();
+
+      const deleteRes = await fetch(`${srv.url}/mcp`, {
+        method: "DELETE",
+        headers: { ...baseHeaders, "mcp-session-id": sessionId! },
+      });
+      expect(deleteRes.status).toBe(200);
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
 });
