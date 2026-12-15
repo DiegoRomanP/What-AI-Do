@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { startHttpServer } from "../src/server/http";
@@ -192,11 +195,14 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       const { tools } = await client.listTools();
       const toolNames = tools.map((t) => t.name).sort();
       expect(toolNames).toEqual([
+        "analyze_session_process",
         "delete_all_sessions",
         "delete_event",
         "delete_session",
         "end_session",
+        "get_session_events",
         "get_session_graph",
+        "list_sessions",
         "log_command",
         "log_explore",
         "log_file_edit",
@@ -246,6 +252,336 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       expect(graphJson.summary.totalDeletions).toBe(1);
 
       await client.close();
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("exposes read-only WAD MCP tools with redaction, child events and evidence-backed analysis", async () => {
+    const store = new TraceStore(":memory:");
+    const bus = new TraceBus();
+    const token = "wad-mcp-token";
+    const srv = startHttpServer({
+      store,
+      bus,
+      port: 0,
+      host: "127.0.0.1",
+      authToken: token,
+    });
+    const projectDir = mkdtempSync(join(tmpdir(), "what-ai-do-mcp-wad-"));
+    const secretToken = `ghp_${"Q".repeat(36)}`;
+
+    try {
+      const parent = store.createSession({
+        title: `Parent ${secretToken}`,
+        agentName: "pi",
+        workspaceRoot: projectDir,
+        source: "pi-bridge",
+      });
+      const errorCommand = {
+        command: "bun test --path src/demo.ts",
+        cwd: ".",
+        exitCode: 1,
+        stdout: "",
+        stderr: `failed with ${secretToken}`,
+        status: "error" as const,
+      };
+      const firstFailure = store.appendEvent(parent.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: errorCommand,
+      });
+      store.appendEvent(parent.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: errorCommand,
+      });
+      store.appendEvent(parent.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: { ...errorCommand, exitCode: 0, status: "ok", stderr: "" },
+      });
+      const child = store.createSession({
+        title: "Child explorer",
+        agentName: "explorer",
+        workspaceRoot: projectDir,
+        parentSessionId: parent.id,
+        source: "pi-bridge-child",
+      });
+      store.appendEvent(child.id, {
+        type: "thought",
+        source: "pi-bridge-child",
+        payload: { summary: "child step", detail: "child detail", kind: "thinking" },
+      });
+      const sessionCountBefore = store.listSessions(10000).length;
+
+      const transport = new StreamableHTTPClientTransport(new URL(`${srv.url}/mcp`), {
+        requestInit: { headers: { authorization: `Bearer ${token}` } },
+      });
+      const client = new Client({ name: "wad-mcp-test", version: "1.0.0" });
+      await client.connect(transport);
+
+      const textOf = (result: Awaited<ReturnType<typeof client.callTool>>) =>
+        (result.content as Array<{ type: string; text: string }>)[0].text;
+
+      const listed = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: "list_sessions",
+            arguments: { limit: 10, workspaceRoot: projectDir },
+          }),
+        ),
+      ) as { ok: boolean; total: number; sessions: Array<{ id: string; title: string; status: string }> };
+      expect(listed.ok).toBe(true);
+      expect(listed.total).toBe(2);
+      expect(listed.sessions.map((s) => s.id)).toEqual(expect.arrayContaining([parent.id, child.id]));
+      expect(JSON.stringify(listed)).not.toContain(secretToken);
+
+      const rootEvents = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: "get_session_events",
+            arguments: { sessionId: parent.id, limit: 2 },
+          }),
+        ),
+      ) as {
+        ok: boolean;
+        total: number;
+        hasMore: boolean;
+        events: Array<{ id: string; type: string; sessionId: string }>;
+      };
+      expect(rootEvents.ok).toBe(true);
+      expect(rootEvents.total).toBe(6);
+      expect(rootEvents.events).toHaveLength(2);
+      expect(rootEvents.hasMore).toBe(true);
+      expect(rootEvents.events[1].id).toBe(firstFailure.id);
+      expect(JSON.stringify(rootEvents)).not.toContain(secretToken);
+
+      const thoughtOnly = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: "get_session_events",
+            arguments: { sessionId: parent.id, types: ["thought"] },
+          }),
+        ),
+      ) as { total: number; events: Array<{ sessionId: string; type: string }> };
+      expect(thoughtOnly.total).toBe(1);
+      expect(thoughtOnly.events[0].sessionId).toBe(child.id);
+      expect(thoughtOnly.events[0].type).toBe("thought");
+
+      const withoutChildren = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: "get_session_events",
+            arguments: { sessionId: parent.id, limit: 50, includeChildren: false },
+          }),
+        ),
+      ) as { total: number };
+      expect(withoutChildren.total).toBe(4);
+
+      const analyzed = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: "analyze_session_process",
+            arguments: { sessionId: parent.id, projectDir },
+          }),
+        ),
+      ) as {
+        analyzedSessions: string[];
+        metrics: { retryLoops: number };
+        findings: Array<{
+          category: string;
+          evidence: { eventIds: string[]; seqs: number[]; commands: string[] };
+        }>;
+        proposals: Array<{ kind: string; evidenceIds: string[] }>;
+      };
+      expect(analyzed.analyzedSessions).toEqual(expect.arrayContaining([parent.id, child.id]));
+      expect(analyzed.metrics.retryLoops).toBeGreaterThanOrEqual(1);
+      const retryFinding = analyzed.findings.find((f) => f.category === "command_retry");
+      expect(retryFinding).toBeDefined();
+      expect(retryFinding?.evidence.eventIds).toContain(firstFailure.id);
+      expect(retryFinding?.evidence.seqs.length).toBeGreaterThan(0);
+      expect(retryFinding?.evidence.commands).toContain("bun test --path src/demo.ts");
+      expect(analyzed.proposals.length).toBeGreaterThan(0);
+      for (const proposal of analyzed.proposals) {
+        expect(["agent", "skill", "hook"]).toContain(proposal.kind);
+        expect(proposal.evidenceIds.length).toBeGreaterThan(0);
+      }
+      expect(JSON.stringify(analyzed)).not.toContain(secretToken);
+
+      // Strictly read-only: no workspace files/ledger written and no sessions created.
+      expect(readdirSync(projectDir)).toEqual([]);
+      expect(existsSync(join(projectDir, ".what-ai-do", "wad-learning.json"))).toBe(false);
+      expect(store.listSessions(10000).length).toBe(sessionCountBefore);
+
+      const missingEvents = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: "get_session_events",
+            arguments: { sessionId: "missing-session" },
+          }),
+        ),
+      ) as { ok: boolean; error: string };
+      expect(missingEvents.ok).toBe(false);
+      expect(missingEvents.error).toContain("missing-session");
+
+      const missingAnalysis = JSON.parse(
+        textOf(
+          await client.callTool({
+            name: "analyze_session_process",
+            arguments: { sessionId: "missing-session" },
+          }),
+        ),
+      ) as { ok: boolean; error: string };
+      expect(missingAnalysis.ok).toBe(false);
+      expect(missingAnalysis.error).toContain("missing-session");
+      expect(store.listSessions(10000).length).toBe(sessionCountBefore);
+
+      await client.close();
+    } finally {
+      srv.stop();
+      store.close();
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  test("serves authenticated read-only WAD analysis endpoints with children, bounds and redaction", async () => {
+    const store = new TraceStore(":memory:");
+    const bus = new TraceBus();
+    const token = "wad-http-token";
+    const srv = startHttpServer({
+      store,
+      bus,
+      port: 0,
+      host: "127.0.0.1",
+      authToken: token,
+    });
+    const secretToken = `sk-${"R".repeat(36)}`;
+    const authHeaders = { authorization: `Bearer ${token}` };
+
+    try {
+      const older = store.createSession({
+        title: "Older session",
+        agentName: "pi",
+        source: "pi-bridge",
+      });
+      store.appendEvent(older.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: {
+          command: `echo ${secretToken}`,
+          cwd: ".",
+          exitCode: 1,
+          stdout: "",
+          stderr: "boom",
+          status: "error",
+        },
+      });
+      await Bun.sleep(5);
+      const parent = store.createSession({
+        title: `Parent ${secretToken}`,
+        agentName: "pi",
+        source: "pi-bridge",
+      });
+      store.appendEvent(parent.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: {
+          command: "bun test --path src/app.ts",
+          cwd: ".",
+          exitCode: 1,
+          stdout: "",
+          stderr: "fail",
+          status: "error",
+        },
+      });
+      store.appendEvent(parent.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: {
+          command: "bun test --path src/app.ts",
+          cwd: ".",
+          exitCode: 1,
+          stdout: "",
+          stderr: "fail again",
+          status: "error",
+        },
+      });
+      store.appendEvent(parent.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: {
+          command: "bun test --path src/app.ts",
+          cwd: ".",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+          status: "ok",
+        },
+      });
+      const child = store.createSession({
+        title: "Child reviewer",
+        agentName: "reviewer",
+        parentSessionId: parent.id,
+        source: "pi-bridge-child",
+      });
+      store.appendEvent(child.id, {
+        type: "thought",
+        source: "pi-bridge-child",
+        payload: { summary: "reviewing child", detail: "child evidence", kind: "thinking" },
+      });
+
+      expect((await fetch(`${srv.url}/api/sessions/${parent.id}/analysis`)).status).toBe(401);
+      expect((await fetch(`${srv.url}/api/wad/insights`)).status).toBe(401);
+
+      const missing = await fetch(`${srv.url}/api/sessions/does-not-exist/analysis`, {
+        headers: authHeaders,
+      });
+      expect(missing.status).toBe(404);
+
+      const analysisRes = await fetch(`${srv.url}/api/sessions/${parent.id}/analysis`, {
+        headers: authHeaders,
+      });
+      expect(analysisRes.status).toBe(200);
+      const analysis = (await analysisRes.json()) as {
+        analyzedSessions: string[];
+        metrics: { retryLoops: number };
+        findings: Array<{ category: string }>;
+        proposals: Array<{ kind: string }>;
+      };
+      expect(analysis.analyzedSessions).toEqual(expect.arrayContaining([parent.id, child.id]));
+      expect(analysis.analyzedSessions).not.toContain(older.id);
+      expect(analysis.metrics.retryLoops).toBeGreaterThanOrEqual(1);
+      expect(analysis.findings.some((f) => f.category === "command_retry")).toBe(true);
+      expect(analysis.proposals.length).toBeGreaterThan(0);
+      expect(JSON.stringify(analysis)).not.toContain(secretToken);
+
+      const insightsRes = await fetch(`${srv.url}/api/wad/insights`, { headers: authHeaders });
+      expect(insightsRes.status).toBe(200);
+      const insights = (await insightsRes.json()) as {
+        analyzedSessions: string[];
+        findings: Array<{ category: string }>;
+        proposals: Array<{ kind: string }>;
+      };
+      expect(insights.analyzedSessions).toEqual(
+        expect.arrayContaining([older.id, parent.id, child.id]),
+      );
+      expect(insights.findings.length).toBeGreaterThan(0);
+      expect(insights.proposals.length).toBeGreaterThan(0);
+      expect(JSON.stringify(insights)).not.toContain(secretToken);
+
+      const boundedRes = await fetch(`${srv.url}/api/wad/insights?last=1`, {
+        headers: authHeaders,
+      });
+      expect(boundedRes.status).toBe(200);
+      const bounded = (await boundedRes.json()) as { analyzedSessions: string[] };
+      expect(bounded.analyzedSessions).not.toContain(older.id);
+      expect(bounded.analyzedSessions.length).toBeGreaterThanOrEqual(1);
+      expect(bounded.analyzedSessions.length).toBeLessThanOrEqual(2);
+      for (const id of bounded.analyzedSessions) {
+        expect([parent.id, child.id]).toContain(id);
+      }
     } finally {
       srv.stop();
       store.close();
@@ -611,8 +947,9 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       await client.connect(transport);
 
       const { tools } = await client.listTools();
-      expect(tools.length).toBe(12);
+      expect(tools.length).toBe(15);
       expect(tools.map((tool) => tool.name)).toContain("get_session_graph");
+      expect(tools.map((tool) => tool.name)).toContain("analyze_session_process");
 
       const startResult = await client.callTool({
         name: "start_session",

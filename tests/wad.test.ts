@@ -12,6 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { detectWadPlatform, wadPaths, type WadPlatform } from "../src/wad/platform";
+import { TraceStore } from "../src/store/sqlite";
 import { installWad, WAD_MANIFEST_RELATIVE } from "../src/wad/install";
 import { evaluateWad } from "../src/wad/evaluator";
 import registerWadCommands from "../adapters/wad-commands";
@@ -887,6 +888,193 @@ describe("wad CLI evaluate", () => {
       expect(result.stderr.trim().length).toBeGreaterThan(0);
     },
     10000,
+  );
+});
+
+describe("wad analyze CLI", () => {
+  function seedAnalyzeStore(dbPath: string, projectDir: string): string {
+    const store = new TraceStore(dbPath);
+    try {
+      const session = store.createSession({
+        id: "cli-analyze-session",
+        title: "CLI analyze session",
+        agentName: "pi",
+        workspaceRoot: projectDir,
+        source: "pi-bridge",
+      });
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        store.appendEvent(session.id, {
+          type: "command",
+          source: "pi-bridge",
+          payload: {
+            command: "bun test --path src/cli.ts",
+            cwd: ".",
+            exitCode: 1,
+            stdout: "",
+            stderr: "failing test",
+            status: "error",
+          },
+        });
+      }
+      store.appendEvent(session.id, {
+        type: "command",
+        source: "pi-bridge",
+        payload: {
+          command: "bun test --path src/cli.ts",
+          cwd: ".",
+          exitCode: 0,
+          stdout: "ok",
+          stderr: "",
+          status: "ok",
+        },
+      });
+      return session.id;
+    } finally {
+      store.close();
+    }
+  }
+
+  test(
+    "prints JSON and readable summaries, and records proposals idempotently with --record-ledger",
+    () => {
+      const projectDir = makeTempProject();
+      const dbPath = join(projectDir, ".what-ai-do", "traces.db");
+      const sessionId = seedAnalyzeStore(dbPath, projectDir);
+
+      const jsonRun = runWadCli(["wad", "analyze", "--project", projectDir, "--json"]);
+      expect(jsonRun.exitCode).toBe(0);
+      const report = JSON.parse(jsonRun.stdout) as {
+        analyzedSessions: string[];
+        metrics: { retryLoops: number };
+        findings: Array<{ category: string; evidence: { sessionId: string } }>;
+        proposals: Array<{ fingerprint: string; kind: string; evidenceIds: string[] }>;
+      };
+      expect(report.analyzedSessions).toContain(sessionId);
+      expect(report.metrics.retryLoops).toBeGreaterThanOrEqual(1);
+      expect(report.findings.length).toBeGreaterThan(0);
+      expect(report.findings[0].evidence.sessionId).toBeTruthy();
+      expect(report.proposals.length).toBeGreaterThan(0);
+      for (const proposal of report.proposals) {
+        expect(["agent", "skill", "hook"]).toContain(proposal.kind);
+        expect(proposal.evidenceIds.length).toBeGreaterThan(0);
+      }
+
+      const readableRun = runWadCli(["wad", "analyze", "--project", projectDir]);
+      expect(readableRun.exitCode).toBe(0);
+      expect(readableRun.stdout).toContain("platform:");
+      expect(readableRun.stdout).toContain("metrics:");
+      expect(readableRun.stdout).toContain("findings:");
+      expect(readableRun.stdout).toContain("proposals:");
+
+      const ledgerPath = join(projectDir, ".what-ai-do", "wad-learning.json");
+      expect(existsSync(ledgerPath)).toBe(false);
+
+      const firstRecord = runWadCli([
+        "wad",
+        "analyze",
+        "--project",
+        projectDir,
+        "--record-ledger",
+        "--json",
+      ]);
+      expect(firstRecord.exitCode).toBe(0);
+      const firstJson = JSON.parse(firstRecord.stdout) as {
+        proposals: Array<{ fingerprint: string }>;
+        ledger: { path: string; created: number; updated: number; entries: number };
+      };
+      expect(firstJson.ledger.created).toBe(firstJson.proposals.length);
+      expect(firstJson.ledger.updated).toBe(0);
+      expect(firstJson.ledger.entries).toBe(firstJson.proposals.length);
+      expect(firstJson.ledger.path).toBe(ledgerPath);
+      expect(existsSync(ledgerPath)).toBe(true);
+      const firstEntries = (
+        JSON.parse(readFileSync(ledgerPath, "utf8")) as {
+          entries: Array<{ fingerprint: string }>;
+        }
+      ).entries;
+      expect(firstEntries.map((entry) => entry.fingerprint).sort()).toEqual(
+        firstJson.proposals.map((proposal) => proposal.fingerprint).sort(),
+      );
+
+      const secondRecord = runWadCli([
+        "wad",
+        "analyze",
+        "--project",
+        projectDir,
+        "--record-ledger",
+        "--json",
+      ]);
+      expect(secondRecord.exitCode).toBe(0);
+      const secondJson = JSON.parse(secondRecord.stdout) as {
+        ledger: { created: number; updated: number; entries: number };
+      };
+      expect(secondJson.ledger.created).toBe(0);
+      expect(secondJson.ledger.updated).toBe(0);
+      expect(secondJson.ledger.entries).toBe(firstJson.proposals.length);
+      const secondEntries = (
+        JSON.parse(readFileSync(ledgerPath, "utf8")) as {
+          entries: Array<{ fingerprint: string }>;
+        }
+      ).entries;
+      expect(secondEntries).toHaveLength(firstEntries.length);
+    },
+    30000,
+  );
+
+  test(
+    "supports --session, --db, --last and reports errors with usage hints",
+    () => {
+      const projectDir = makeTempProject();
+      const customDb = join(makeTempProject(), "custom-traces.db");
+      const sessionId = seedAnalyzeStore(customDb, projectDir);
+
+      const explicitDb = runWadCli([
+        "wad",
+        "analyze",
+        "--project",
+        projectDir,
+        "--db",
+        customDb,
+        "--session",
+        sessionId,
+        "--json",
+      ]);
+      expect(explicitDb.exitCode).toBe(0);
+      const explicitJson = JSON.parse(explicitDb.stdout) as { analyzedSessions: string[] };
+      expect(explicitJson.analyzedSessions).toEqual([sessionId]);
+
+      const missingSession = runWadCli([
+        "wad",
+        "analyze",
+        "--project",
+        projectDir,
+        "--db",
+        customDb,
+        "--session",
+        "missing-session",
+        "--json",
+      ]);
+      expect(missingSession.exitCode).not.toBe(0);
+      expect(missingSession.stderr).toContain("missing-session");
+
+      const badLast = runWadCli([
+        "wad",
+        "analyze",
+        "--project",
+        projectDir,
+        "--db",
+        customDb,
+        "--last",
+        "0",
+      ]);
+      expect(badLast.exitCode).not.toBe(0);
+      expect(badLast.stderr).toContain("--last");
+
+      const unknown = runWadCli(["wad", "bogus"]);
+      expect(unknown.exitCode).not.toBe(0);
+      expect(unknown.stderr).toContain("analyze");
+    },
+    30000,
   );
 });
 
