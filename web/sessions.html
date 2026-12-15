@@ -29,10 +29,25 @@
 
     <main class="sessions-page">
       <div class="sessions-head">
-        <h1>Sessions</h1>
-        <p id="session-count" class="sessions-count" aria-live="polite"></p>
-        <button id="delete-all-btn" class="danger-btn" type="button" title="Delete every stored session and interaction">
-          Delete all
+        <div class="sessions-title-group">
+          <h1>Sessions</h1>
+          <p id="session-count" class="sessions-count" aria-live="polite"></p>
+        </div>
+        <button
+          id="delete-all-btn"
+          class="danger-btn"
+          type="button"
+          title="Delete every stored session and interaction"
+          disabled
+        >
+          <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M4 7h16" />
+            <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+            <path d="M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12" />
+            <path d="M10 11v5" />
+            <path d="M14 11v5" />
+          </svg>
+          <span>Delete all</span>
         </button>
       </div>
 
