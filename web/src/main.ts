@@ -102,6 +102,11 @@ async function fetchSessions(): Promise<void> {
   const data = (await res.json()) as { sessions: TraceSession[] };
   sessions = data.sessions;
 
+  // A deleted (or otherwise vanished) session must not stay active.
+  if (activeSessionId && !sessions.some((s) => s.id === activeSessionId)) {
+    activeSessionId = null;
+  }
+
   const urlSession = new URLSearchParams(window.location.search).get("session");
   if (!activeSessionId) {
     if (urlSession && sessions.some((s) => s.id === urlSession)) {
@@ -196,7 +201,21 @@ function connectGlobalStream(): void {
       scheduleRefresh();
     }
   });
+  es.addEventListener("event_deleted", () => scheduleRefresh());
+  es.addEventListener("session_deleted", () => scheduleRefresh());
   globalEventSource = es;
+}
+
+function deleteCurrentEvent(): void {
+  const loc = inspector.getCurrentEventLocation();
+  if (!loc) return;
+  if (!window.confirm("Delete this logged interaction? This cannot be undone.")) return;
+  const url = `/api/sessions/${encodeURIComponent(loc.sessionId)}/events/${encodeURIComponent(loc.eventId)}`;
+  void fetch(url, { method: "DELETE" }).then((res) => {
+    if (!res.ok) return;
+    inspector.close();
+    scheduleRefresh();
+  });
 }
 
 // Toolbar event bindings
@@ -229,6 +248,8 @@ document.getElementById("filter-chips")?.addEventListener("click", (e) => {
 document.getElementById("zoom-in")?.addEventListener("click", () => canvas.zoomBy(1.2));
 document.getElementById("zoom-out")?.addEventListener("click", () => canvas.zoomBy(0.82));
 document.getElementById("zoom-fit")?.addEventListener("click", () => canvas.fitToView());
+
+document.getElementById("delete-event-btn")?.addEventListener("click", deleteCurrentEvent);
 
 document.getElementById("export-btn")?.addEventListener("click", () => {
   if (!activeSessionId) return;

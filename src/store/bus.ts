@@ -1,5 +1,10 @@
 export interface BusMessage {
-  kind: "session_created" | "session_updated" | "event";
+  kind:
+    | "session_created"
+    | "session_updated"
+    | "session_deleted"
+    | "event_deleted"
+    | "event";
   sessionId: string;
   data: unknown;
 }

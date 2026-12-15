@@ -83,6 +83,17 @@ Subagent activity is captured as first-class child sessions instead of being fla
   - `opencode` writes `~/.config/opencode/plugin/mcp-what-ai-do.ts` (or `--config-dir`), re-exporting `adapters/opencode-plugin.ts`. OpenCode child sessions carry `parentID` natively; the plugin captures `session.created` + `tool.execute.after`.
   - `--dry-run` previews planned writes/merges without touching disk.
 - **Endpoints:** `POST /api/sessions/:id/resolve-link` accepts `{ runId, toolCallId }` (or `originToolCallId`) to late-bind a child session to its spawning parent tool call; `GET /api/sessions/:id/children` lists linked child sessions.
+
+## Deleting Stored Traces
+
+Everything the server records lives in `.what-ai-do/traces.db` and can be deleted at three levels — from the UI, MCP tools, or REST:
+
+- **Sessions viewer:** hover a row and press 🗑 to delete one session (subagent children included), or use **Delete all** to purge the whole database.
+- **Graph viewer:** open a node and press 🗑 in the inspector header to delete that single interaction.
+- **MCP tools:** `delete_event` (one interaction), `delete_session` (one session + children), `delete_all_sessions` (requires `confirm: true`).
+- **REST:** `DELETE /api/sessions/:id/events/:eventId`, `DELETE /api/sessions/:id`, `DELETE /api/sessions?confirm=all`.
+
+Deletion is permanent and sessions/event counters are kept consistent. The SQLite WAL is checkpointed after a full purge so the database file shrinks on disk.
 - **Viewer:** subagent child traces compile into framed branches anchored to the spawning node. Branch headers show agent name, task, and status; click a branch header to collapse/expand the branch so long subagent runs stay out of the way of the main trace.
 - **Honest limits:** Antigravity / MCP-only clients are best-effort—events are captured through MCP calls but there are no native subagent lifecycle hooks, so child links may be missing. Pi foreground subagents are summarized rather than linked as separate child traces. OpenCode plugin hooks depend on OpenCode's plugin/hook API version; if upstream hook signatures change, `adapters/opencode-plugin.ts` needs an update.
 

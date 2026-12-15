@@ -67,6 +67,13 @@ export class InspectorDrawer {
     this.drawerEl.classList.add("hidden");
   }
 
+  /** Session + event id currently shown, so the viewer can delete the open interaction. */
+  getCurrentEventLocation(): { sessionId: string; eventId: string } | null {
+    if (!this.currentSessionId || !this.currentEventId) return null;
+    const owningSessionId = this.currentNode?.sessionId ?? this.currentSessionId;
+    return { sessionId: owningSessionId, eventId: this.currentEventId };
+  }
+
   async open(sessionId: string, node: GraphNode): Promise<void> {
     this.currentSessionId = sessionId;
     this.currentNode = node;

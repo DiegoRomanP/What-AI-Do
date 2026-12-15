@@ -379,5 +379,81 @@ export function createMcpServer({ store, bus, viewerBaseUrl }: McpServerDeps): M
     },
   );
 
+  server.registerTool(
+    "delete_event",
+    {
+      title: "Delete Trace Event",
+      description:
+        "Delete a single logged interaction (event) from a trace session. Permanent; cannot be undone.",
+      inputSchema: {
+        sessionId: z.string().optional(),
+        eventId: z.string().min(1),
+      },
+    },
+    async ({ sessionId, eventId }) => {
+      const sid = resolveSessionId(store, bus, sessionId);
+      const deleted = store.deleteEvent(sid, eventId);
+      if (!deleted) {
+        return jsonContent({
+          ok: false,
+          error: `Event not found in session ${sid}: ${eventId}`,
+        });
+      }
+      bus.publish({ kind: "event_deleted", sessionId: sid, data: deleted });
+      const session = store.getSession(sid);
+      if (session) {
+        bus.publish({ kind: "session_updated", sessionId: sid, data: session });
+      }
+      return jsonContent({ ok: true, sessionId: sid, deletedEventId: eventId });
+    },
+  );
+
+  server.registerTool(
+    "delete_session",
+    {
+      title: "Delete Trace Session",
+      description:
+        "Delete an entire trace session with all its logged interactions (subagent child sessions included). Permanent; cannot be undone.",
+      inputSchema: {
+        sessionId: z.string().min(1),
+      },
+    },
+    async ({ sessionId }) => {
+      const deletedCount = store.deleteSession(sessionId);
+      if (deletedCount === 0) {
+        return jsonContent({ ok: false, error: `Session not found: ${sessionId}` });
+      }
+      bus.publish({ kind: "session_deleted", sessionId, data: { deletedCount } });
+      return jsonContent({ ok: true, deletedSessions: deletedCount });
+    },
+  );
+
+  server.registerTool(
+    "delete_all_sessions",
+    {
+      title: "Delete All Trace Sessions",
+      description:
+        "Purge every stored trace session and interaction from the database. Pass confirm=true; permanent and cannot be undone.",
+      inputSchema: {
+        confirm: z.boolean(),
+      },
+    },
+    async ({ confirm }) => {
+      if (!confirm) {
+        return jsonContent({
+          ok: false,
+          error: "Deletion aborted: pass confirm=true to purge all stored sessions.",
+        });
+      }
+      const deletedCount = store.deleteAllSessions();
+      bus.publish({
+        kind: "session_deleted",
+        sessionId: "*",
+        data: { deletedCount, all: true },
+      });
+      return jsonContent({ ok: true, deletedSessions: deletedCount });
+    },
+  );
+
   return server;
 }

@@ -507,6 +507,20 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
         );
       }
 
+      // REST API: purge every stored session (requires explicit confirmation)
+      if (pathname === "/api/sessions" && req.method === "DELETE") {
+        const confirm = url.searchParams.get("confirm") === "all";
+        if (!confirm) {
+          return Response.json(
+            { error: "Pass ?confirm=all to purge all stored sessions" },
+            { status: 400 },
+          );
+        }
+        const deletedCount = store.deleteAllSessions();
+        bus.publish({ kind: "session_deleted", sessionId: "*", data: { deletedCount, all: true } });
+        return Response.json({ ok: true, deletedCount });
+      }
+
       // REST API: passive ingest for bridges, hooks, and watcher
       if (pathname === "/api/ingest" && req.method === "POST") {
         const body = (await req.json()) as {
@@ -691,6 +705,29 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
             return Response.json({ error: "Event not found" }, { status: 404 });
           }
           return Response.json(event);
+        }
+
+        if (eventMatch && req.method === "DELETE") {
+          const eventId = decodeURIComponent(eventMatch[1]);
+          const deleted = store.deleteEvent(sessionId, eventId);
+          if (!deleted) {
+            return Response.json({ error: "Event not found" }, { status: 404 });
+          }
+          bus.publish({ kind: "event_deleted", sessionId, data: deleted });
+          const session = store.getSession(sessionId);
+          if (session) {
+            bus.publish({ kind: "session_updated", sessionId, data: session });
+          }
+          return Response.json({ ok: true, deletedEventId: eventId });
+        }
+
+        if (subRoute === "" && req.method === "DELETE") {
+          const deletedCount = store.deleteSession(sessionId);
+          if (deletedCount === 0) {
+            return Response.json({ error: "Session not found" }, { status: 404 });
+          }
+          bus.publish({ kind: "session_deleted", sessionId, data: { deletedCount } });
+          return Response.json({ ok: true, deletedSessions: deletedCount });
         }
 
         if (subRoute === "export.excalidraw" && req.method === "GET") {

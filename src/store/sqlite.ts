@@ -482,6 +482,85 @@ export class TraceStore {
     return rows.map((row) => this.mapEvent(row));
   }
 
+  /**
+   * Delete a single event from a session, keeping the session counters consistent.
+   * Returns the deleted event, or null when it does not exist.
+   */
+  deleteEvent(sessionId: string, eventId: string): TraceEvent | null {
+    const event = this.getEvent(sessionId, eventId);
+    if (!event) return null;
+
+    const tx = this.db.transaction(() => {
+      this.db
+        .query("DELETE FROM events WHERE session_id = ? AND id = ?")
+        .run(sessionId, eventId);
+
+      const payload = event.payload as FileEditPayload | undefined;
+      this.db
+        .query(
+          `UPDATE sessions
+           SET event_count = MAX(event_count - 1, 0),
+               files_edited = MAX(files_edited - ?, 0),
+               total_additions = MAX(total_additions - ?, 0),
+               total_deletions = MAX(total_deletions - ?, 0)
+           WHERE id = ?`,
+        )
+        .run(
+          event.type === "file_edit" ? 1 : 0,
+          event.type === "file_edit" ? (payload?.additions ?? 0) : 0,
+          event.type === "file_edit" ? (payload?.deletions ?? 0) : 0,
+          sessionId,
+        );
+    });
+    tx();
+
+    return event;
+  }
+
+  /**
+   * Delete a trace session and all its events. Child (subagent) sessions that
+   * still point at it are deleted too, so no orphan rows remain.
+   * Returns the number of sessions removed (0 when the id is unknown).
+   */
+  deleteSession(sessionId: string): number {
+    if (!this.getSession(sessionId)) return 0;
+    return this.deleteSessionCascade(sessionId);
+  }
+
+  private deleteSessionCascade(sessionId: string): number {
+    const children = this.listChildSessions(sessionId);
+    let deleted = 0;
+    for (const child of children) {
+      deleted += this.deleteSessionCascade(child.id);
+    }
+    const tx = this.db.transaction(() => {
+      this.db.query("DELETE FROM events WHERE session_id = ?").run(sessionId);
+      this.db.query("DELETE FROM sessions WHERE id = ?").run(sessionId);
+    });
+    tx();
+    return deleted + 1;
+  }
+
+  /**
+   * Purge every stored session and event. Returns how many sessions were removed.
+   */
+  deleteAllSessions(): number {
+    const countRow = this.db
+      .query<{ count: number }, []>("SELECT COUNT(*) AS count FROM sessions")
+      .get();
+    const count = countRow?.count ?? 0;
+    if (count === 0) return 0;
+
+    const tx = this.db.transaction(() => {
+      this.db.run("DELETE FROM events;");
+      this.db.run("DELETE FROM sessions;");
+    });
+    tx();
+    // Reclaim WAL space so the on-disk database actually shrinks.
+    this.db.run("PRAGMA wal_checkpoint(TRUNCATE);");
+    return count;
+  }
+
   getEvent(sessionId: string, eventId: string): TraceEvent | null {
     const row = this.db
       .query<EventRow, [string, string]>(

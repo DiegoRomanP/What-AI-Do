@@ -192,6 +192,9 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       const { tools } = await client.listTools();
       const toolNames = tools.map((t) => t.name).sort();
       expect(toolNames).toEqual([
+        "delete_all_sessions",
+        "delete_event",
+        "delete_session",
         "end_session",
         "get_session_graph",
         "log_command",
@@ -383,6 +386,94 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       ).json();
       expect(bigDetail.payload.diffHunks).toEqual([]);
       expect(bigDetail.payload.skippedReason).toBe("too_large");
+    } finally {
+      srv.stop();
+      store.close();
+    }
+  });
+
+  test("deletes single events, whole sessions, and purges all via REST", async () => {
+    const store = new TraceStore(":memory:");
+    const bus = new TraceBus();
+    const deletedKinds: string[] = [];
+    bus.subscribeAll((msg) => deletedKinds.push(msg.kind));
+    const srv = startHttpServer({ store, bus, port: 0, host: "127.0.0.1" });
+
+    try {
+      const base = srv.url;
+
+      const createRes = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "Deletable", agentName: "pi", source: "pi-bridge" }),
+      });
+      const created = (await createRes.json()) as { id: string };
+
+      const ingestRes = await fetch(`${base}/api/ingest`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          sessionId: created.id,
+          event: {
+            type: "thought",
+            source: "pi-bridge",
+            payload: { summary: "step", detail: "d", kind: "thinking" },
+          },
+        }),
+      });
+      const ingested = (await ingestRes.json()) as { eventId: string };
+
+      // Single event deletion
+      const delEvent = await fetch(
+        `${base}/api/sessions/${created.id}/events/${ingested.eventId}`,
+        { method: "DELETE" },
+      );
+      expect(delEvent.status).toBe(200);
+      const delEventBody = (await delEvent.json()) as { ok: boolean; deletedEventId: string };
+      expect(delEventBody.ok).toBe(true);
+      expect(
+        (await fetch(`${base}/api/sessions/${created.id}/events/${ingested.eventId}`)).status,
+      ).toBe(404);
+
+      // Missing event -> 404
+      expect(
+        (
+          await fetch(`${base}/api/sessions/${created.id}/events/${ingested.eventId}`, {
+            method: "DELETE",
+          })
+        ).status,
+      ).toBe(404);
+
+      // Whole session deletion (cascades events)
+      const delSession = await fetch(`${base}/api/sessions/${created.id}`, { method: "DELETE" });
+      expect(delSession.status).toBe(200);
+      expect((await (delSession.json() as Promise<{ deletedSessions: number }>)).deletedSessions).toBe(1);
+      expect(store.getSession(created.id)).toBeNull();
+      expect(
+        (await fetch(`${base}/api/sessions/${created.id}`, { method: "DELETE" })).status,
+      ).toBe(404);
+
+      // Purge-all requires confirmation
+      expect((await fetch(`${base}/api/sessions`, { method: "DELETE" })).status).toBe(400);
+
+      // Seed two sessions then purge all
+      await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "A", agentName: "pi" }),
+      });
+      await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ title: "B", agentName: "pi" }),
+      });
+      const purge = await fetch(`${base}/api/sessions?confirm=all`, { method: "DELETE" });
+      expect(purge.status).toBe(200);
+      expect((await (purge.json() as Promise<{ deletedCount: number }>)).deletedCount).toBe(2);
+      expect(store.listSessions()).toEqual([]);
+
+      expect(deletedKinds).toContain("event_deleted");
+      expect(deletedKinds).toContain("session_deleted");
     } finally {
       srv.stop();
       store.close();

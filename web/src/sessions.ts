@@ -6,6 +6,30 @@ const emptyEl = document.getElementById("sessions-empty") as HTMLElement;
 const errorEl = document.getElementById("sessions-error") as HTMLElement;
 const livePill = document.getElementById("live-pill") as HTMLElement;
 const liveLabel = document.getElementById("live-label") as HTMLElement;
+const deleteAllBtn = document.getElementById("delete-all-btn") as HTMLButtonElement | null;
+
+const DELETE_ALL_CONFIRM_TEXT =
+  "Delete ALL stored sessions and their interactions? This cannot be undone.";
+
+async function deleteSessionRequest(id: string): Promise<boolean> {
+  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return res.ok;
+}
+
+function deleteRowRequest(id: string, title: string): void {
+  if (!window.confirm(`Delete "${title}" and all its interactions? This cannot be undone.`)) {
+    return;
+  }
+  void deleteSessionRequest(id).then(() => load());
+}
+
+function deleteEverything(): void {
+  if (!window.confirm(DELETE_ALL_CONFIRM_TEXT)) return;
+  const res = fetch("/api/sessions?confirm=all", { method: "DELETE" });
+  void res.then(() => load());
+}
+
+deleteAllBtn?.addEventListener("click", deleteEverything);
 
 const STATUS_LABEL: Record<SessionStatus, string> = {
   active: "Live",
@@ -85,7 +109,18 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   time.title = absolute.format(s.updatedAt);
 
   link.append(status, main, stats, time);
-  li.append(link);
+
+  const deleteBtn = document.createElement("button");
+  deleteBtn.type = "button";
+  deleteBtn.className = "session-delete";
+  deleteBtn.textContent = "🗑";
+  deleteBtn.title = `Delete "${s.title || "Untitled session"}" and all its interactions`;
+  deleteBtn.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    deleteRowRequest(s.id, s.title || "Untitled session");
+  });
+
+  li.append(link, deleteBtn);
   return li;
 }
 
@@ -170,7 +205,7 @@ function connect(): void {
     livePill.classList.remove("connected");
     liveLabel.textContent = "Reconnecting";
   });
-  for (const type of ["session_created", "session_updated", "event"]) {
+  for (const type of ["session_created", "session_updated", "session_deleted", "event_deleted", "event"]) {
     es.addEventListener(type, scheduleLoad);
   }
 }

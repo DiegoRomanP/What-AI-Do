@@ -148,6 +148,72 @@ describe("TraceStore & TraceBus", () => {
     store.close();
   });
 
+  test("deleteEvent removes one interaction and keeps session counters consistent", () => {
+    const store = new TraceStore(":memory:");
+    const session = store.createSession({ title: "Delete event test", agentName: "pi" });
+
+    const edit = store.appendEvent(session.id, {
+      type: "file_edit",
+      source: "pi-bridge",
+      payload: {
+        path: "src/app.ts",
+        changeType: "modify",
+        diffHunks: [],
+        additions: 7,
+        deletions: 3,
+        contentHash: "h1",
+      },
+    });
+    store.appendEvent(session.id, {
+      type: "thought",
+      source: "pi-bridge",
+      payload: { summary: "s", detail: "d", kind: "thinking" },
+    });
+
+    const deleted = store.deleteEvent(session.id, edit.id);
+    expect(deleted?.id).toBe(edit.id);
+    expect(store.getSessionEvents(session.id).map((e) => e.type)).toEqual([
+      "session_start",
+      "thought",
+    ]);
+    const after = store.getSession(session.id);
+    expect(after?.eventCount).toBe(2);
+    expect(after?.filesEdited).toBe(0);
+    expect(after?.totalAdditions).toBe(0);
+    expect(after?.totalDeletions).toBe(0);
+
+    expect(store.deleteEvent(session.id, "no-such-id")).toBeNull();
+    store.close();
+  });
+
+  test("deleteSession cascades to subagent children; deleteAllSessions purges everything", () => {
+    const store = new TraceStore(":memory:");
+    const parent = store.createSession({ title: "Parent", agentName: "pi" });
+    const child = store.createSession({
+      title: "Child",
+      agentName: "pi",
+      parentSessionId: parent.id,
+      runId: "run-1",
+    });
+    store.appendEvent(child.id, {
+      type: "thought",
+      source: "mcp",
+      payload: { summary: "child step", detail: "x", kind: "thinking" },
+    });
+    const other = store.createSession({ title: "Other", agentName: "pi" });
+
+    expect(store.deleteSession(parent.id)).toBe(2);
+    expect(store.getSession(parent.id)).toBeNull();
+    expect(store.getSession(child.id)).toBeNull();
+    expect(store.getSessionEvents(child.id)).toEqual([]);
+    expect(store.getSession(other.id)?.title).toBe("Other");
+
+    expect(store.deleteAllSessions()).toBe(1);
+    expect(store.listSessions()).toEqual([]);
+    expect(store.deleteAllSessions()).toBe(0);
+    store.close();
+  });
+
   test("TraceBus publishes to session-specific and global subscribers and supports unsubscribe", () => {
     const bus = new TraceBus();
     const receivedSession: string[] = [];
