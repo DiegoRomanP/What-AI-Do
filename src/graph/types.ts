@@ -6,9 +6,18 @@ export type EventType =
   | "file_edit"
   | "tool_call"
   | "command"
+  | "subagent"
   | "session_end";
 
-export type EventSource = "mcp" | "pi-bridge" | "claude-hook" | "codex-hook" | "watcher";
+export type EventSource =
+  | "mcp"
+  | "pi-bridge"
+  | "pi-bridge-child"
+  | "claude-hook"
+  | "claude-hook-child"
+  | "codex-hook"
+  | "opencode-plugin"
+  | "watcher";
 
 export type SessionStatus = "active" | "completed" | "failed" | "stopped";
 
@@ -92,6 +101,16 @@ export interface SessionEndPayload {
   summary?: string;
 }
 
+export interface SubagentPayload {
+  agentName: string;
+  task: string;
+  prompt?: string;
+  status: "running" | "ok" | "error";
+  runId?: string;
+  childSessionId?: string;
+  summary?: string;
+}
+
 export type EventPayloadMap = {
   session_start: SessionStartPayload;
   thought: ThoughtPayload;
@@ -100,6 +119,7 @@ export type EventPayloadMap = {
   file_edit: FileEditPayload;
   tool_call: ToolCallPayload;
   command: CommandPayload;
+  subagent: SubagentPayload;
   session_end: SessionEndPayload;
 };
 
@@ -145,6 +165,10 @@ export interface TraceSession {
   filesEdited: number;
   totalAdditions: number;
   totalDeletions: number;
+  parentSessionId?: string;
+  runId?: string;
+  agentType?: string;
+  originToolCallId?: string;
 }
 
 export type LayoutMode = "wrapped" | "horizontal" | "vertical";
@@ -171,6 +195,11 @@ export interface GraphNode {
     entriesCount?: number;
   };
   filePath?: string;
+  /** Session that owns the underlying event. Undefined/root session for main nodes. */
+  sessionId?: string;
+  /** Child session id when this node belongs to a subagent branch. */
+  branchId?: string;
+  agentName?: string;
   x: number;
   y: number;
   width: number;
@@ -182,9 +211,25 @@ export interface GraphEdge {
   id: string;
   from: string;
   to: string;
-  kind: "sequence" | "reference";
+  kind: "sequence" | "reference" | "branch";
   label?: string;
   dashed: boolean;
+}
+
+export interface GraphBranch {
+  id: string;
+  anchorNodeId: string;
+  agentName: string;
+  task: string;
+  status: "running" | "ok" | "error";
+  runId?: string;
+  nodeIds: string[];
+  eventIds: string[];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  seed: number;
 }
 
 export interface PhaseFrame {
@@ -205,6 +250,7 @@ export interface CompiledGraph {
   nodes: GraphNode[];
   edges: GraphEdge[];
   phases: PhaseFrame[];
+  branches: GraphBranch[];
   bounds: {
     width: number;
     height: number;
@@ -218,6 +264,7 @@ export interface CompiledGraph {
     commandsRun: number;
     toolsCalled: number;
     thoughtsRecorded: number;
+    subagents: number;
     totalAdditions: number;
     totalDeletions: number;
   };

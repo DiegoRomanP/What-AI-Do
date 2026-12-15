@@ -2,6 +2,7 @@ import rough from "roughjs";
 import type {
   CompiledGraph,
   EventType,
+  GraphBranch,
   GraphEdge,
   GraphNode,
   PhaseFrame,
@@ -18,6 +19,7 @@ const NODE_COLORS: Record<EventType, { stroke: string; fill: string; accent: str
   file_edit: { stroke: "#16a34a", fill: "#dcfce7", accent: "#15803d" },
   tool_call: { stroke: "#0d9488", fill: "#ccfbf1", accent: "#0f766e" },
   command: { stroke: "#475569", fill: "#f1f5f9", accent: "#334155" },
+  subagent: { stroke: "#db2777", fill: "#fce7f3", accent: "#be185d" },
 };
 
 const PHASE_COLORS: Record<PhaseFrame["kind"], { stroke: string; fill: string }> = {
@@ -25,6 +27,55 @@ const PHASE_COLORS: Record<PhaseFrame["kind"], { stroke: string; fill: string }>
   edit: { stroke: "#16a34a", fill: "rgba(220, 252, 231, 0.35)" },
   verify: { stroke: "#64748b", fill: "rgba(241, 245, 249, 0.45)" },
 };
+
+const SUBAGENT_PALETTE: Array<{ stroke: string; fill: string; accent: string }> = [
+  { stroke: "#db2777", fill: "#fce7f3", accent: "#be185d" },
+  { stroke: "#7c3aed", fill: "#ede9fe", accent: "#6d28d9" },
+  { stroke: "#0891b2", fill: "#cffafe", accent: "#0e7490" },
+  { stroke: "#d97706", fill: "#fef3c7", accent: "#b45309" },
+  { stroke: "#16a34a", fill: "#dcfce7", accent: "#15803d" },
+];
+
+const BRANCH_COLORS: Record<GraphBranch["status"], { stroke: string; fill: string }> = {
+  running: { stroke: "#d97706", fill: "rgba(254, 243, 199, 0.42)" },
+  ok: { stroke: "#db2777", fill: "rgba(252, 231, 243, 0.42)" },
+  error: { stroke: "#dc2626", fill: "rgba(254, 226, 226, 0.45)" },
+};
+
+function hashString(value: string): number {
+  let hash = 0;
+  for (let i = 0; i < value.length; i++) {
+    hash = (hash * 31 + value.charCodeAt(i)) >>> 0;
+  }
+  return hash;
+}
+
+function subagentPalette(agentName?: string): { stroke: string; fill: string; accent: string } {
+  const key = agentName?.trim() || "subagent";
+  return SUBAGENT_PALETTE[hashString(key) % SUBAGENT_PALETTE.length];
+}
+
+function truncateSnippet(text: string, maxLength: number): string {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, maxLength - 1)}…`;
+}
+
+function roundedRectPath(x: number, y: number, width: number, height: number, radius = 14): string {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  return [
+    `M ${x + r} ${y}`,
+    `L ${x + width - r} ${y}`,
+    `Q ${x + width} ${y} ${x + width} ${y + r}`,
+    `L ${x + width} ${y + height - r}`,
+    `Q ${x + width} ${y + height} ${x + width - r} ${y + height}`,
+    `L ${x + r} ${y + height}`,
+    `Q ${x} ${y + height} ${x} ${y + height - r}`,
+    `L ${x} ${y + r}`,
+    `Q ${x} ${y} ${x + r} ${y}`,
+    "Z",
+  ].join(" ");
+}
 
 function createSvgEl<K extends keyof SVGElementTagNameMap>(
   tag: K,
@@ -141,6 +192,8 @@ export class GraphCanvas {
   private graph: CompiledGraph | null = null;
   private selectedNodeId: string | null = null;
   private activeFilter: string = "all";
+  private collapsedBranches = new Set<string>();
+  private graphSessionId: string | null = null;
 
   private scale = 1;
   private tx = 40;
@@ -169,7 +222,7 @@ export class GraphCanvas {
 
   private bindInteractions(): void {
     this.stage.addEventListener("mousedown", (e) => {
-      if ((e.target as Element).closest(".graph-node")) return;
+      if ((e.target as Element).closest(".graph-node, .branch-frame")) return;
       this.isPanning = true;
       this.stage.classList.add("panning");
       this.panStartX = e.clientX;
@@ -226,7 +279,7 @@ export class GraphCanvas {
   }
 
   fitToView(): void {
-    if (!this.graph || this.graph.nodes.length === 0) {
+    if (!this.graph || (this.graph.nodes.length === 0 && this.graph.branches.length === 0)) {
       this.scale = 1;
       this.tx = 40;
       this.ty = 40;
@@ -256,11 +309,29 @@ export class GraphCanvas {
   }
 
   setGraph(graph: CompiledGraph | null, autoFit = false): void {
+    const nextSessionId = graph?.session.id ?? null;
+    if (nextSessionId !== this.graphSessionId) {
+      this.collapsedBranches.clear();
+      this.graphSessionId = nextSessionId;
+    }
     this.graph = graph;
     this.render();
     if (autoFit) {
       this.fitToView();
     }
+  }
+
+  toggleBranch(branchId: string): void {
+    if (this.collapsedBranches.has(branchId)) {
+      this.collapsedBranches.delete(branchId);
+    } else {
+      this.collapsedBranches.add(branchId);
+    }
+    this.render();
+  }
+
+  isBranchCollapsed(branchId: string): boolean {
+    return this.collapsedBranches.has(branchId);
   }
 
   private matchesFilter(node: GraphNode): boolean {
@@ -273,7 +344,7 @@ export class GraphCanvas {
     while (this.viewport.firstChild) {
       this.viewport.removeChild(this.viewport.firstChild);
     }
-    if (!this.graph || this.graph.nodes.length === 0) return;
+    if (!this.graph || (this.graph.nodes.length === 0 && this.graph.branches.length === 0)) return;
 
     const rc = rough.svg(this.svg);
     const nodeById = new Map<string, GraphNode>();
@@ -281,7 +352,122 @@ export class GraphCanvas {
       nodeById.set(node.id, node);
     }
 
-    // 1. Render semantic phase frames behind everything
+    const collapsedBranchIds = new Set<string>();
+    for (const branch of this.graph.branches) {
+      if (this.collapsedBranches.has(branch.id)) collapsedBranchIds.add(branch.id);
+    }
+    const hiddenNodeIds = new Set<string>();
+    for (const branch of this.graph.branches) {
+      if (!collapsedBranchIds.has(branch.id)) continue;
+      for (const nodeId of branch.nodeIds) hiddenNodeIds.add(nodeId);
+    }
+    for (const node of this.graph.nodes) {
+      if (node.branchId && collapsedBranchIds.has(node.branchId)) hiddenNodeIds.add(node.id);
+    }
+
+    // 1. Render collapsible subagent branch frames behind phases, edges, and nodes
+    for (const branch of this.graph.branches) {
+      const collapsed = collapsedBranchIds.has(branch.id);
+      const palette = BRANCH_COLORS[branch.status] ?? BRANCH_COLORS.ok;
+      const frameHeight = collapsed ? 52 : Math.max(52, branch.height);
+      const branchNodes = branch.nodeIds
+        .map((id) => nodeById.get(id))
+        .filter((n): n is GraphNode => Boolean(n));
+      const dimmed =
+        branchNodes.length > 0
+          ? branchNodes.every((n) => !this.matchesFilter(n))
+          : this.activeFilter !== "all" && this.activeFilter !== "subagent";
+
+      const frameGroup = createSvgEl("g", {
+        class: `branch-frame${collapsed ? " collapsed" : ""}${dimmed ? " dimmed" : ""}`,
+        "data-branch-id": branch.id,
+        role: "button",
+        tabindex: "0",
+        "aria-label": `${collapsed ? "Expand" : "Collapse"} subagent branch ${branch.agentName}`,
+        "aria-expanded": String(!collapsed),
+      });
+
+      frameGroup.appendChild(
+        rc.path(roundedRectPath(branch.x, branch.y, branch.width, frameHeight, 16), {
+          stroke: palette.stroke,
+          fill: palette.fill,
+          fillStyle: "solid",
+          strokeWidth: 1.6,
+          strokeLineDash: [8, 6],
+          roughness: 1.2,
+          seed: branch.seed,
+        }),
+      );
+
+      const actionCount = branch.nodeIds.length;
+      const countLabel = `${actionCount} actions`;
+
+      if (collapsed) {
+        const toggleText = createSvgEl("text", {
+          x: branch.x + 16,
+          y: branch.y + 32,
+          class: "branch-label",
+          fill: palette.stroke,
+        });
+        toggleText.textContent = `▸ Subagent · ${branch.agentName} · ${countLabel}`;
+        frameGroup.appendChild(toggleText);
+      } else {
+        const headerText = createSvgEl("text", {
+          x: branch.x + 16,
+          y: branch.y + 22,
+          class: "branch-label",
+          fill: palette.stroke,
+        });
+        headerText.textContent = `▾ SUBAGENT · ${branch.agentName} · ${countLabel}`;
+        frameGroup.appendChild(headerText);
+
+        const taskText = createSvgEl("text", {
+          x: branch.x + 16,
+          y: branch.y + 40,
+          class: "branch-task",
+        });
+        taskText.textContent = truncateSnippet(branch.task || "No task description", 60);
+        frameGroup.appendChild(taskText);
+
+        const pillWidth = 74;
+        frameGroup.appendChild(
+          createSvgEl("rect", {
+            x: branch.x + branch.width - pillWidth - 14,
+            y: branch.y + 11,
+            width: pillWidth,
+            height: 20,
+            rx: 10,
+            fill: palette.stroke,
+          }),
+        );
+        const pillText = createSvgEl("text", {
+          x: branch.x + branch.width - pillWidth / 2 - 14,
+          y: branch.y + 25,
+          class: "branch-status-text",
+          fill: "#ffffff",
+          "text-anchor": "middle",
+        });
+        pillText.textContent = branch.status;
+        frameGroup.appendChild(pillText);
+      }
+
+      frameGroup.addEventListener("mousedown", (e) => e.stopPropagation());
+      frameGroup.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.toggleBranch(branch.id);
+      });
+      frameGroup.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          e.stopPropagation();
+          this.toggleBranch(branch.id);
+        }
+      });
+
+      this.viewport.appendChild(frameGroup);
+    }
+
+    // 2. Render semantic phase frames behind edges and nodes
     for (const phase of this.graph.phases) {
       const palette = PHASE_COLORS[phase.kind];
       const frameGroup = createSvgEl("g", { class: "phase-frame" });
@@ -307,14 +493,20 @@ export class GraphCanvas {
       this.viewport.appendChild(frameGroup);
     }
 
-    // 2. Render edges
+    // 3. Render edges, skipping any edge touching a hidden branch node
     for (const edge of this.graph.edges) {
       const from = nodeById.get(edge.from);
       const to = nodeById.get(edge.to);
       if (!from || !to) continue;
+      if (hiddenNodeIds.has(from.id) || hiddenNodeIds.has(to.id)) continue;
 
       const dimmed = !this.matchesFilter(from) || !this.matchesFilter(to);
-      const stroke = edge.kind === "reference" ? "#16a34a" : "#64748b";
+      const stroke =
+        edge.kind === "reference"
+          ? "#16a34a"
+          : edge.kind === "branch"
+            ? "#db2777"
+            : "#64748b";
       const geom = edgePathPoints(from, to, edge);
       const edgeGroup = createSvgEl("g", {
         class: `graph-edge${dimmed ? " dimmed" : ""}`,
@@ -334,14 +526,18 @@ export class GraphCanvas {
       this.viewport.appendChild(edgeGroup);
     }
 
-    // 3. Render interactive hand-drawn nodes
+    // 4. Render interactive hand-drawn nodes, omitting nodes inside collapsed branches
     for (const node of this.graph.nodes) {
+      if (hiddenNodeIds.has(node.id)) continue;
+
       const isSelected = node.id === this.selectedNodeId;
       const dimmed = !this.matchesFilter(node);
+      const baseColors =
+        node.type === "subagent" ? subagentPalette(node.agentName) : NODE_COLORS[node.type];
       const colors =
         node.status === "error"
           ? { stroke: "#dc2626", fill: "#fee2e2", accent: "#991b1b" }
-          : NODE_COLORS[node.type];
+          : baseColors;
 
       const group = createSvgEl("g", {
         class: `graph-node${isSelected ? " selected" : ""}${dimmed ? " dimmed" : ""}`,
@@ -395,7 +591,7 @@ export class GraphCanvas {
             y: node.y + 8,
             width: node.width - 16,
             height: node.height - 16,
-            rx: 6,
+            rx: node.type === "subagent" ? 10 : 6,
             fill: "rgba(255, 255, 255, 0.72)",
           }),
         );

@@ -67,6 +67,7 @@ const NODE_PALETTE: Record<EventType, { stroke: string; bg: string }> = {
   file_read: { stroke: "#2563eb", bg: "#dbeafe" },
   file_edit: { stroke: "#16a34a", bg: "#dcfce7" },
   tool_call: { stroke: "#0d9488", bg: "#ccfbf1" },
+  subagent: { stroke: "#db2777", bg: "#fce7f3" },
   command: { stroke: "#475569", bg: "#f1f5f9" },
 };
 
@@ -254,7 +255,8 @@ export function exportToExcalidraw(graph: CompiledGraph): ExcalidrawDocument {
       (fromNode.seed ^ toNode.seed) || 11,
       updated,
     );
-    arrow.strokeColor = edge.kind === "reference" ? "#16a34a" : "#64748b";
+    arrow.strokeColor =
+      edge.kind === "reference" ? "#16a34a" : edge.kind === "branch" ? "#db2777" : "#64748b";
     arrow.strokeStyle = edge.dashed ? "dashed" : "solid";
     arrow.strokeWidth = edge.kind === "reference" ? 1.5 : 2;
     arrow.points = [

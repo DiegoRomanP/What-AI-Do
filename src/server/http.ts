@@ -21,6 +21,7 @@ import type {
   FileReadPayload,
   LayoutMode,
   SessionEndPayload,
+  SubagentPayload,
   ThoughtPayload,
   ToolCallPayload,
   TraceEventInput,
@@ -278,6 +279,27 @@ function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
       };
       return { ...base, type: "tool_call", payload };
     }
+    case "subagent": {
+      const payload: SubagentPayload = {
+        agentName: String(raw.payload.agentName ?? "subagent"),
+        task: redactSecrets(String(raw.payload.task ?? "")),
+        prompt:
+          typeof raw.payload.prompt === "string"
+            ? redactSecrets(raw.payload.prompt).slice(0, 1600)
+            : undefined,
+        status:
+          raw.payload.status === "error"
+            ? "error"
+            : raw.payload.status === "running"
+              ? "running"
+              : "ok",
+        runId: typeof raw.payload.runId === "string" ? raw.payload.runId : undefined,
+        childSessionId:
+          typeof raw.payload.childSessionId === "string" ? raw.payload.childSessionId : undefined,
+        summary: raw.payload.summary ? redactSecrets(String(raw.payload.summary)) : undefined,
+      };
+      return { ...base, type: "subagent", payload };
+    }
     case "session_end": {
       const payload: SessionEndPayload = {
         status: (raw.payload.status as SessionEndPayload["status"]) ?? "completed",
@@ -362,7 +384,9 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
   function serveStatic(pathname: string): Response {
     const cleanPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
-    const target = resolve(webDistDir, cleanPath);
+    let target = resolve(webDistDir, cleanPath);
+    // Extensionless page routes (e.g. /sessions) map to their built .html file.
+    if (!extname(target) && existsSync(`${target}.html`)) target = `${target}.html`;
     if (!target.startsWith(webDistDir)) {
       return new Response("Forbidden", { status: 403 });
     }
@@ -381,6 +405,20 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
     return new Response(FALLBACK_HTML, {
       headers: { "content-type": "text/html; charset=utf-8" },
     });
+  }
+
+  /**
+   * A child session's activity must also refresh viewers that are watching any
+   * ancestor session (the graph embeds subagent branches beneath the root).
+   */
+  function notifyAncestors(childSessionId: string, data: unknown): void {
+    const seen = new Set<string>([childSessionId]);
+    let parentId = store.getSession(childSessionId)?.parentSessionId;
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      bus.publish({ kind: "event", sessionId: parentId, data });
+      parentId = store.getSession(parentId)?.parentSessionId;
+    }
   }
 
   const server = Bun.serve({
@@ -438,6 +476,10 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           workspaceRoot?: string;
           prompt?: string;
           source?: EventSource;
+          parentSessionId?: string;
+          runId?: string;
+          agentType?: string;
+          originToolCallId?: string;
         };
         const session = store.createSession({
           id: body.id,
@@ -447,8 +489,15 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           workspaceRoot: body.workspaceRoot,
           prompt: body.prompt ? redactSecrets(body.prompt) : undefined,
           source: body.source ?? "pi-bridge",
+          parentSessionId: body.parentSessionId,
+          runId: body.runId,
+          agentType: body.agentType,
+          originToolCallId: body.originToolCallId,
         });
         bus.publish({ kind: "session_created", sessionId: session.id, data: session });
+        if (session.parentSessionId) {
+          notifyAncestors(session.id, { kind: "session_created", session });
+        }
         return Response.json(
           {
             ...session,
@@ -468,6 +517,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
             model?: string;
             workspaceRoot?: string;
             prompt?: string;
+            source?: EventSource;
+            parentSessionId?: string;
+            runId?: string;
+            agentType?: string;
+            originToolCallId?: string;
           };
           event?: RawIngestEvent;
         };
@@ -489,9 +543,16 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
               model: body.session?.model ? redactSecrets(body.session.model) : undefined,
               workspaceRoot: body.session?.workspaceRoot,
               prompt: body.session?.prompt ? redactSecrets(body.session.prompt) : undefined,
-              source: body.event.source ?? "pi-bridge",
+              source: body.session?.source ?? body.event.source ?? "pi-bridge",
+              parentSessionId: body.session?.parentSessionId,
+              runId: body.session?.runId,
+              agentType: body.session?.agentType,
+              originToolCallId: body.session?.originToolCallId,
             });
             bus.publish({ kind: "session_created", sessionId: created.id, data: created });
+            if (created.parentSessionId) {
+              notifyAncestors(created.id, { kind: "session_created", session: created });
+            }
             sessionId = created.id;
           }
         }
@@ -506,6 +567,9 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           );
           if (updated) {
             bus.publish({ kind: "session_updated", sessionId, data: updated });
+            if (updated.parentSessionId) {
+              notifyAncestors(sessionId, { kind: "session_updated", session: updated });
+            }
           }
           const events = store.getSessionEvents(sessionId);
           const last = events[events.length - 1];
@@ -519,6 +583,10 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
         const appended = store.appendEvent(sessionId, normalized);
         bus.publish({ kind: "event", sessionId, data: appended });
+        const owningSession = store.getSession(sessionId);
+        if (owningSession?.parentSessionId) {
+          notifyAncestors(sessionId, appended);
+        }
         return Response.json({
           ok: true,
           sessionId,
@@ -582,7 +650,33 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           const layout: LayoutMode =
             layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
           const events = store.getSessionEvents(sessionId);
-          return Response.json(compileGraph(session, events, layout));
+          const children = store.listChildSessions(sessionId).map((child) => ({
+            session: child,
+            events: store.getSessionEvents(child.id),
+          }));
+          return Response.json(compileGraph(session, events, layout, children));
+        }
+
+        if (subRoute === "children" && req.method === "GET") {
+          return Response.json({ sessions: store.listChildSessions(sessionId) });
+        }
+
+        if (subRoute === "resolve-link" && req.method === "POST") {
+          const body = (await req.json().catch(() => ({}))) as {
+            runId?: string;
+            toolCallId?: string;
+            originToolCallId?: string;
+          };
+          const anchor = body.originToolCallId ?? body.toolCallId;
+          if (!body.runId || !anchor) {
+            return Response.json({ error: "Missing runId or toolCallId" }, { status: 400 });
+          }
+          const updated = store.linkChildSessions(sessionId, body.runId, anchor);
+          if (updated > 0) {
+            const session = store.getSession(sessionId);
+            if (session) bus.publish({ kind: "session_updated", sessionId, data: session });
+          }
+          return Response.json({ ok: true, updated });
         }
 
         if (subRoute === "events" && req.method === "GET") {
@@ -603,7 +697,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           const layoutParam = url.searchParams.get("layout");
           const layout: LayoutMode =
             layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
-          const graph = compileGraph(session, store.getSessionEvents(sessionId), layout);
+          const children = store.listChildSessions(sessionId).map((child) => ({
+            session: child,
+            events: store.getSessionEvents(child.id),
+          }));
+          const graph = compileGraph(session, store.getSessionEvents(sessionId), layout, children);
           const doc = exportToExcalidraw(graph);
           return new Response(JSON.stringify(doc, null, 2), {
             headers: {

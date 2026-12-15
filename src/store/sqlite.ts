@@ -30,6 +30,10 @@ interface SessionRow {
   files_edited: number;
   total_additions: number;
   total_deletions: number;
+  parent_session_id: string | null;
+  run_id: string | null;
+  agent_type: string | null;
+  origin_tool_call_id: string | null;
 }
 
 interface EventRow {
@@ -56,9 +60,19 @@ export interface CreateSessionInput {
   prompt?: string;
   source?: EventSource;
   timestamp?: number;
+  parentSessionId?: string;
+  runId?: string;
+  agentType?: string;
+  originToolCallId?: string;
 }
 
 const HASH_DEDUPE_WINDOW_MS = 2_000;
+const SESSION_EXTRA_COLUMNS: Array<[string, string]> = [
+  ["parent_session_id", "TEXT"],
+  ["run_id", "TEXT"],
+  ["agent_type", "TEXT"],
+  ["origin_tool_call_id", "TEXT"],
+];
 
 export class TraceStore {
   private db: Database;
@@ -90,7 +104,11 @@ export class TraceStore {
         event_count INTEGER NOT NULL DEFAULT 0,
         files_edited INTEGER NOT NULL DEFAULT 0,
         total_additions INTEGER NOT NULL DEFAULT 0,
-        total_deletions INTEGER NOT NULL DEFAULT 0
+        total_deletions INTEGER NOT NULL DEFAULT 0,
+        parent_session_id TEXT,
+        run_id TEXT,
+        agent_type TEXT,
+        origin_tool_call_id TEXT
       );
 
       CREATE TABLE IF NOT EXISTS events (
@@ -116,6 +134,21 @@ export class TraceStore {
       CREATE INDEX IF NOT EXISTS idx_events_session_hash
         ON events(session_id, content_hash, timestamp);
     `);
+
+    // Forward-compatible migration for databases created before subagent linking.
+    const existingColumns = new Set(
+      this.db
+        .query<{ name: string }, []>("PRAGMA table_info(sessions)")
+        .all()
+        .map((col) => col.name),
+    );
+    for (const [name, type] of SESSION_EXTRA_COLUMNS) {
+      if (!existingColumns.has(name)) {
+        this.db.run(`ALTER TABLE sessions ADD COLUMN ${name} ${type}`);
+      }
+    }
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id)");
+    this.db.run("CREATE INDEX IF NOT EXISTS idx_sessions_run ON sessions(parent_session_id, run_id)");
   }
 
   private mapSession(row: SessionRow): TraceSession {
@@ -135,6 +168,10 @@ export class TraceStore {
       filesEdited: row.files_edited,
       totalAdditions: row.total_additions,
       totalDeletions: row.total_deletions,
+      parentSessionId: row.parent_session_id ?? undefined,
+      runId: row.run_id ?? undefined,
+      agentType: row.agent_type ?? undefined,
+      originToolCallId: row.origin_tool_call_id ?? undefined,
     };
   }
 
@@ -170,13 +207,21 @@ export class TraceStore {
       prompt: input.prompt,
     };
 
+    const originToolCallId =
+      input.originToolCallId ??
+      (input.parentSessionId && input.runId
+        ? this.findSubagentToolCallId(input.parentSessionId, input.runId)
+        : undefined) ??
+      null;
+
     const tx = this.db.transaction(() => {
       this.db
         .query(
           `INSERT INTO sessions (
             id, title, agent_name, model, workspace_root, prompt,
-            status, created_at, updated_at, event_count, files_edited, total_additions, total_deletions
-          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, 0, 0, 0, 0)`,
+            status, created_at, updated_at, event_count, files_edited, total_additions, total_deletions,
+            parent_session_id, run_id, agent_type, origin_tool_call_id
+          ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, 0, 0, 0, 0, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -187,6 +232,10 @@ export class TraceStore {
           input.prompt ?? null,
           now,
           now,
+          input.parentSessionId ?? null,
+          input.runId ?? null,
+          input.agentType ?? null,
+          originToolCallId,
         );
     });
     tx();
@@ -222,6 +271,49 @@ export class TraceStore {
       .query<SessionRow, [number]>("SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?")
       .all(limit);
     return rows.map((row) => this.mapSession(row));
+  }
+
+  listChildSessions(parentSessionId: string): TraceSession[] {
+    const rows = this.db
+      .query<SessionRow, [string]>(
+        "SELECT * FROM sessions WHERE parent_session_id = ? ORDER BY created_at ASC, id ASC",
+      )
+      .all(parentSessionId);
+    return rows.map((row) => this.mapSession(row));
+  }
+
+  /**
+   * Find the toolCallId of the parent `subagent` event that spawned a child run.
+   * The parent bridge may emit the spawn result before or after the child registers.
+   */
+  findSubagentToolCallId(parentSessionId: string, runId: string): string | undefined {
+    if (!runId) return undefined;
+    const rows = this.db
+      .query<EventRow, [string]>(
+        "SELECT * FROM events WHERE session_id = ? AND type = 'subagent' AND tool_call_id IS NOT NULL ORDER BY seq DESC",
+      )
+      .all(parentSessionId);
+    for (const row of rows) {
+      try {
+        const payload = JSON.parse(row.payload_json) as { runId?: string };
+        if (payload.runId === runId && row.tool_call_id) return row.tool_call_id;
+      } catch {
+        // ignore malformed historical payloads
+      }
+    }
+    return undefined;
+  }
+
+  /** Attach a child session to its spawning tool call once the parent result is known. */
+  linkChildSessions(parentSessionId: string, runId: string, toolCallId: string): number {
+    if (!parentSessionId || !runId || !toolCallId) return 0;
+    const result = this.db
+      .query(
+        `UPDATE sessions SET origin_tool_call_id = ?
+         WHERE parent_session_id = ? AND run_id = ? AND origin_tool_call_id IS NULL`,
+      )
+      .run(toolCallId, parentSessionId, runId);
+    return Number(result.changes ?? 0);
   }
 
   appendEvent<T extends EventType>(sessionId: string, input: TraceEventInput<T>): TraceEvent<T> {
@@ -324,6 +416,20 @@ export class TraceStore {
            WHERE id = ?`,
         )
         .run(timestamp, filesEditedDelta, addDelta, delDelta, sessionId);
+
+      // Late binding: parent bridge emitted the subagent spawn result, link any
+      // already-registered child session that is still missing its anchor.
+      if (input.type === "subagent" && input.toolCallId) {
+        const payload = input.payload as { runId?: string };
+        if (payload.runId) {
+          this.db
+            .query(
+              `UPDATE sessions SET origin_tool_call_id = ?
+               WHERE parent_session_id = ? AND run_id = ? AND origin_tool_call_id IS NULL`,
+            )
+            .run(input.toolCallId, sessionId, payload.runId);
+        }
+      }
     });
     tx();
 

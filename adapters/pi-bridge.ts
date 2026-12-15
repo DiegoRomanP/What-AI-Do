@@ -1,5 +1,13 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import { basename } from "node:path";
+import {
+  PassiveQueue,
+  displayPath,
+  extractEntries,
+  extractResultText,
+  extractSubagentSpawnInfo,
+  resolveToolPath,
+} from "./core";
 
 /**
  * Strictly passive Pi extension bridge for mcp-what-ai-do.
@@ -55,100 +63,109 @@ function readSafeSnapshot(fullPath: string): { existed: boolean; content?: strin
   }
 }
 
-function resolveToolPath(args: Record<string, unknown>, cwd: string): string | undefined {
-  const raw = args.path ?? args.file_path ?? args.filePath;
-  if (typeof raw !== "string" || !raw.trim()) return undefined;
-  return isAbsolute(raw) ? raw : resolve(cwd, raw);
+interface BridgeSessionMeta {
+  title: string;
+  agentName: string;
+  model?: string;
+  workspaceRoot?: string;
+  prompt?: string;
+  parentSessionId?: string;
+  agentType?: string;
+  runId?: string;
 }
 
-function displayPath(fullPath: string, cwd: string): string {
-  const rel = relative(cwd, fullPath);
-  if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return rel;
-  return fullPath;
-}
+function deriveChildSessionIdFromContext(ctx: Record<string, unknown>): string | undefined {
+  const direct = ctx.sessionId;
+  if (typeof direct === "string" && direct.trim()) return direct.trim();
 
-function extractResultText(result: unknown): string {
-  if (typeof result === "string") return result;
-  if (!result || typeof result !== "object") return "";
-  const obj = result as Record<string, unknown>;
-  if (typeof obj.output === "string") return obj.output;
-  if (Array.isArray(obj.content)) {
-    return obj.content
-      .map((part) => {
-        if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
-          return (part as Record<string, unknown>).text as string;
-        }
-        return "";
-      })
-      .filter(Boolean)
-      .join("\n");
+  const manager = ctx.sessionManager;
+  if (manager && typeof manager === "object") {
+    const sm = manager as Record<string, unknown>;
+    if (typeof sm.sessionId === "string" && sm.sessionId.trim()) return sm.sessionId.trim();
+    try {
+      const getter = sm.getSessionId;
+      if (typeof getter === "function") {
+        const value = getter.call(sm);
+        if (typeof value === "string" && value.trim()) return value.trim();
+      }
+    } catch {
+      // ignore optional getter failures
+    }
+    for (const key of ["sessionFile", "file", "path"]) {
+      const value = sm[key];
+      if (typeof value === "string" && value.trim()) {
+        const name = basename(value).replace(/\.(jsonl|json)$/i, "");
+        if (name) return name;
+      }
+    }
   }
-  return "";
-}
 
-function extractEntries(text: string): string[] {
-  return text
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .slice(0, 120);
+  for (const key of ["sessionFile", "sessionPath"]) {
+    const value = ctx[key];
+    if (typeof value === "string" && value.trim()) {
+      const name = basename(value).replace(/\.(jsonl|json)$/i, "");
+      if (name) return name;
+    }
+  }
+
+  const session = ctx.session;
+  if (session && typeof session === "object") {
+    const file = (session as Record<string, unknown>).file;
+    if (typeof file === "string" && file.trim()) {
+      const name = basename(file).replace(/\.(jsonl|json)$/i, "");
+      if (name) return name;
+    }
+  }
+
+  return undefined;
 }
 
 export default function piBridgeExtension(pi: PiExtensionLike): void {
   const serverUrl = (process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317").replace(/\/+$/, "");
   const authToken = process.env.WHAT_AI_DO_TOKEN ?? "";
-  const sessionId = process.env.WHAT_AI_DO_SESSION_ID ?? `pi-${crypto.randomUUID()}`;
+  const isSubagent =
+    process.env.PI_SUBAGENT_CHILD === "1" || Boolean(process.env.PI_SUBAGENT_PARENT_SESSION);
+  const parentSessionId = process.env.PI_SUBAGENT_PARENT_SESSION;
+  const configuredSessionId = process.env.WHAT_AI_DO_SESSION_ID;
+  const childFallbackSessionId = `pi-child-${crypto.randomUUID()}`;
+  const parentFallbackSessionId = `pi-${crypto.randomUUID()}`;
+  let sessionIdResolved = Boolean(configuredSessionId) || !isSubagent;
+  // Per-extension-instance id: foreground/subagent sessions may share one Pi process.
+  let sessionId = configuredSessionId ?? (isSubagent ? "" : parentFallbackSessionId);
+  const sessionSource = isSubagent ? "pi-bridge-child" : "pi-bridge";
   const sessionTitle = process.env.WHAT_AI_DO_TITLE ?? "Pi Live Session";
 
   let currentTurn = 0;
-  let sessionMeta: { title: string; agentName: string; model?: string; workspaceRoot?: string; prompt?: string } = {
-    title: sessionTitle,
-    agentName: "pi",
-  };
+  let sessionMeta: BridgeSessionMeta = isSubagent
+    ? {
+        title: `Subagent · ${basename(process.cwd())}`,
+        agentName: "pi-subagent",
+        workspaceRoot: process.cwd(),
+        parentSessionId,
+        agentType: "subagent",
+      }
+    : {
+        title: sessionTitle,
+        agentName: "pi",
+      };
   let sessionRegistered = false;
   const pendingTools = new Map<string, PendingTool>();
-  const MAX_QUEUE_DEPTH = 200;
-  let pendingQueueCount = 0;
-  let queue: Promise<void> = Promise.resolve();
+  const queue = new PassiveQueue({ serverUrl, authToken });
 
-  function headers(): Record<string, string> {
-    const h: Record<string, string> = { "content-type": "application/json" };
-    if (authToken) h.authorization = `Bearer ${authToken}`;
-    return h;
-  }
-
-  function enqueue(path: string, body: unknown): void {
-    if (pendingQueueCount >= MAX_QUEUE_DEPTH) return;
-    pendingQueueCount++;
-    queue = queue
-      .then(async () => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3000);
-        try {
-          await fetch(`${serverUrl}${path}`, {
-            method: "POST",
-            headers: headers(),
-            body: JSON.stringify(body),
-            signal: controller.signal,
-          });
-        } catch {
-          // Never interrupt or fail Pi if the visualizer server is offline
-        } finally {
-          clearTimeout(timer);
-          pendingQueueCount = Math.max(0, pendingQueueCount - 1);
-        }
-      })
-      .catch(() => {
-        pendingQueueCount = Math.max(0, pendingQueueCount - 1);
-      });
+  function ensureSessionId(): string {
+    if (!sessionId) {
+      sessionId = isSubagent ? childFallbackSessionId : parentFallbackSessionId;
+      sessionIdResolved = true;
+    }
+    return sessionId;
   }
 
   function emitEvent(event: Record<string, unknown>): void {
-    enqueue("/api/ingest", {
-      sessionId,
+    queue.post("/api/ingest", {
+      sessionId: ensureSessionId(),
       session: sessionMeta,
       event: {
-        source: "pi-bridge",
+        source: sessionSource,
         turnIndex: currentTurn || undefined,
         timestamp: Date.now(),
         ...event,
@@ -160,19 +177,42 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
     try {
       const cwd = typeof ctx?.cwd === "string" ? ctx.cwd : process.cwd();
       const modelObj = ctx?.model as { id?: string; name?: string } | undefined;
-      sessionMeta = {
-        title: process.env.WHAT_AI_DO_TITLE ?? `Pi · ${basename(cwd)}`,
-        agentName: "pi",
-        model: modelObj?.id ?? modelObj?.name,
-        workspaceRoot: cwd,
-      };
-      if (!sessionRegistered) {
-        sessionRegistered = true;
-        enqueue("/api/sessions", {
-          id: sessionId,
-          ...sessionMeta,
-          source: "pi-bridge",
-        });
+      if (isSubagent) {
+        if (!configuredSessionId && !sessionIdResolved) {
+          sessionId = deriveChildSessionIdFromContext(ctx ?? {}) ?? childFallbackSessionId;
+          sessionIdResolved = true;
+        }
+        sessionMeta = {
+          title: `Subagent · ${basename(cwd)}`,
+          agentName: "pi-subagent",
+          model: modelObj?.id ?? modelObj?.name,
+          workspaceRoot: cwd,
+          parentSessionId,
+          agentType: "subagent",
+        };
+        if (!sessionRegistered) {
+          sessionRegistered = true;
+          queue.post("/api/sessions", {
+            id: ensureSessionId(),
+            ...sessionMeta,
+            source: "pi-bridge-child",
+          });
+        }
+      } else {
+        sessionMeta = {
+          title: process.env.WHAT_AI_DO_TITLE ?? `Pi · ${basename(cwd)}`,
+          agentName: "pi",
+          model: modelObj?.id ?? modelObj?.name,
+          workspaceRoot: cwd,
+        };
+        if (!sessionRegistered) {
+          sessionRegistered = true;
+          queue.post("/api/sessions", {
+            id: ensureSessionId(),
+            ...sessionMeta,
+            source: "pi-bridge",
+          });
+        }
       }
     } catch {
       // Passive observer never throws
@@ -312,6 +352,26 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
         return undefined;
       }
 
+      if (
+        lower === "subagent_spawn" ||
+        lower === "subagent" ||
+        lower === "task" ||
+        lower === "agent"
+      ) {
+        const structuredFallback =
+          !resultText && event?.result && typeof event.result === "object"
+            ? JSON.stringify(event.result)
+            : "";
+        const spawnInfo = extractSubagentSpawnInfo(args, resultText || structuredFallback, isError);
+        emitEvent({
+          type: "subagent",
+          toolCallId: toolCallId || undefined,
+          durationMs,
+          payload: spawnInfo,
+        });
+        return undefined;
+      }
+
       if (lower === "ls" || lower === "find" || lower === "grep") {
         const target = resolveToolPath(args, cwd) ?? cwd;
         const entries = extractEntries(resultText);
@@ -413,7 +473,7 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
           status: "completed",
         },
       });
-      await Promise.race([queue, new Promise((r) => setTimeout(r, 1500))]);
+      await queue.flush(1500);
     } catch {
       // ignore
     }

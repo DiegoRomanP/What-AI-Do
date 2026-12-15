@@ -58,7 +58,44 @@ Or via Pi's Streamable HTTP MCP config (`~/.pi/agent/mcp.json` or `.pi/mcp.json`
 
 ### 2. Claude Code / Codex CLI (passive hooks + MCP)
 
-Add hooks to `.claude/settings.json` (or Codex equivalent) pointing to `bun run /path/to/mcp-what-ai-do/adapters/hook-cli.ts` for `PreToolUse`, `PostToolUse`, and `Stop`, or register the MCP server via `bun run /path/to/mcp-what-ai-do/src/cli.ts --stdio`.
+Add hooks to `.claude/settings.json` (or Codex equivalent) pointing to `bun run /path/to/mcp-what-ai-do/adapters/hook-cli.ts` for `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `Stop`, and `SessionEnd`—or run `bun run src/cli.ts install claude` to merge them idempotently. You can also register the MCP server via `bun run /path/to/mcp-what-ai-do/src/cli.ts --stdio`.
+
+### 3. OpenCode
+
+```bash
+bun run src/cli.ts install opencode
+```
+
+Writes an ambient plugin shim that re-exports `adapters/opencode-plugin.ts` (restart OpenCode afterwards).
+
+## Subagents (multi-platform)
+
+Subagent activity is captured as first-class child sessions instead of being flattened into the parent trace:
+
+- **What is captured:** each child session records the same passive events as a top-level session (thoughts, explored folders, reads, red/green edits, commands, tool calls) under its own session id, plus a `subagent` event in the parent carrying agent name, task, status, `runId`, and optional summary. Child sources are tagged `pi-bridge-child`, `claude-hook-child`, or `opencode-plugin`.
+- **Session linking model:** child sessions store `parent_session_id`, `run_id`, `agent_type`, and `origin_tool_call_id`. `origin_tool_call_id` references the parent `subagent` tool call that spawned the child; when the child registers before the parent's result arrives, it is late-bound. Pi background subagents carry `PI_SUBAGENT_PARENT_SESSION`; OpenCode child sessions carry native `parentID`; Claude child hooks link via hook session metadata.
+- **Per-platform install:**
+  ```bash
+  bun run src/cli.ts install <pi|claude|opencode|all> [--dry-run] [--project] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]
+  ```
+  - `pi` writes `~/.pi/agent/extensions/mcp-what-ai-do.ts`, an ambient extension shim re-exporting `adapters/pi-bridge.ts`. Parent sessions still start with `pi -e adapters/pi-bridge.ts`; background subagents load the ambient extension automatically and carry `PI_SUBAGENT_PARENT_SESSION`; foreground subagents are captured via a `subagent` event summary fallback.
+  - `claude` idempotently merges command hooks into `~/.claude/settings.json` (or `./.claude/settings.json` with `--project`) for `PreToolUse`, `PostToolUse`, `SubagentStart`, `SubagentStop`, `Stop`, and `SessionEnd`, preserving existing settings and hook entries. Hook commands bake in `WHAT_AI_DO_URL` (default `http://127.0.0.1:4317`) and, when provided, `WHAT_AI_DO_TOKEN`.
+  - `opencode` writes `~/.config/opencode/plugin/mcp-what-ai-do.ts` (or `--config-dir`), re-exporting `adapters/opencode-plugin.ts`. OpenCode child sessions carry `parentID` natively; the plugin captures `session.created` + `tool.execute.after`.
+  - `--dry-run` previews planned writes/merges without touching disk.
+- **Endpoints:** `POST /api/sessions/:id/resolve-link` accepts `{ runId, toolCallId }` (or `originToolCallId`) to late-bind a child session to its spawning parent tool call; `GET /api/sessions/:id/children` lists linked child sessions.
+
+## Deleting Stored Traces
+
+Everything the server records lives in `.what-ai-do/traces.db` and can be deleted at three levels — from the UI, MCP tools, or REST:
+
+- **Sessions viewer:** hover a row and press 🗑 to delete one session (subagent children included), or use **Delete all** to purge the whole database.
+- **Graph viewer:** open a node and press 🗑 in the inspector header to delete that single interaction.
+- **MCP tools:** `delete_event` (one interaction), `delete_session` (one session + children), `delete_all_sessions` (requires `confirm: true`).
+- **REST:** `DELETE /api/sessions/:id/events/:eventId`, `DELETE /api/sessions/:id`, `DELETE /api/sessions?confirm=all`.
+
+Deletion is permanent and sessions/event counters are kept consistent. The SQLite WAL is checkpointed after a full purge so the database file shrinks on disk.
+- **Viewer:** subagent child traces compile into framed branches anchored to the spawning node. Branch headers show agent name, task, and status; click a branch header to collapse/expand the branch so long subagent runs stay out of the way of the main trace.
+- **Honest limits:** Antigravity / MCP-only clients are best-effort—events are captured through MCP calls but there are no native subagent lifecycle hooks, so child links may be missing. Pi foreground subagents are summarized rather than linked as separate child traces. OpenCode plugin hooks depend on OpenCode's plugin/hook API version; if upstream hook signatures change, `adapters/opencode-plugin.ts` needs an update.
 
 ## Sandbox End-to-End Test
 

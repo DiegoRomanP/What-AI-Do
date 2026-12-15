@@ -4,6 +4,7 @@ import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import type { EventSource } from "../src/graph/types";
 import { MAX_CAPTURE_BYTES, isBinaryContent, isSensitivePath } from "../src/capture/redaction";
+import { postIngest, postJson } from "./core";
 
 export interface HookPayload {
   hook_event_name?: string;
@@ -13,6 +14,8 @@ export interface HookPayload {
   tool_name?: string;
   tool_input?: Record<string, unknown>;
   tool_response?: unknown;
+  agent_id?: string;
+  agent_type?: string;
   reason?: string;
   [key: string]: unknown;
 }
@@ -61,41 +64,134 @@ function safeId(input: string): string {
   return input.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
 }
 
-async function postIngest(options: HookOptions, body: unknown): Promise<void> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (options.authToken) {
-    headers.authorization = `Bearer ${options.authToken}`;
+function pickString(obj: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
   }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3000);
-  try {
-    await fetch(`${options.serverUrl.replace(/\/+$/, "")}/api/ingest`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-  } catch {
-    // Passive hook must never fail the host CLI
-  } finally {
-    clearTimeout(timer);
-  }
+  return undefined;
+}
+
+function extractHookRunId(toolResponse: unknown): string | undefined {
+  const inspect = (node: unknown, depth = 0): string | undefined => {
+    if (depth > 3 || node == null) return undefined;
+    if (typeof node === "string") {
+      const trimmed = node.trim();
+      if (!trimmed) return undefined;
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const fromParsed = inspect(parsed, depth + 1);
+        if (fromParsed) return fromParsed;
+      } catch {
+        // fall through to regex extraction
+      }
+      const token = "([A-Za-z0-9][A-Za-z0-9._:-]*)";
+      const match = trimmed.match(
+        new RegExp(
+          `(?:agent[_-]?id|agentId|run[._-]?id|runId)\\s*["']?\\s*[:=]\\s*["']?${token}`,
+          "i",
+        ),
+      );
+      if (match?.[1]) return match[1];
+      const idMatch = trimmed.match(new RegExp(`"id"\\s*:\\s*"${token}"`, "i"));
+      return idMatch?.[1];
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const found = inspect(item, depth + 1);
+        if (found) return found;
+      }
+      return undefined;
+    }
+    if (typeof node === "object") {
+      const obj = node as Record<string, unknown>;
+      const direct = pickString(obj, ["agent_id", "agentId", "runId", "run_id"]);
+      if (direct) return direct;
+      if (Array.isArray(obj.content)) {
+        const fromContent = inspect(obj.content, depth + 1);
+        if (fromContent) return fromContent;
+      }
+      return pickString(obj, ["id"]);
+    }
+    return undefined;
+  };
+  return inspect(toolResponse);
 }
 
 export async function handleHookPayload(payload: HookPayload, options: HookOptions): Promise<void> {
   const hookName = payload.hook_event_name ?? "";
-  const sessionId = payload.session_id ?? "hook-session";
+  const rawSessionId = payload.session_id ?? "hook-session";
   const cwd = payload.cwd ?? process.cwd();
   const toolName = payload.tool_name ?? "";
   const lowerTool = toolName.toLowerCase();
   const toolUseId = payload.tool_use_id ?? "";
   const snapshotDir = options.snapshotDir ?? join(tmpdir(), "what-ai-do-hook-snaps");
 
-  const sessionMeta = {
-    title: `${options.source === "codex-hook" ? "Codex" : "Claude"} · ${basename(cwd)}`,
-    agentName: options.source === "codex-hook" ? "codex" : "claude-code",
-    workspaceRoot: cwd,
-  };
+  const rawAgentId =
+    typeof payload.agent_id === "string" && payload.agent_id.trim()
+      ? payload.agent_id.trim()
+      : undefined;
+  const rawAgentType =
+    typeof payload.agent_type === "string" && payload.agent_type.trim()
+      ? payload.agent_type.trim()
+      : undefined;
+  const isSubagentLifecycle = hookName === "SubagentStart" || hookName === "SubagentStop";
+  const isChild =
+    Boolean(rawAgentId && rawAgentType) || (isSubagentLifecycle && Boolean(rawAgentId || rawAgentType));
+  const agentId = rawAgentId ?? (isChild ? "subagent" : undefined);
+  const agentType = rawAgentType ?? (isChild ? "subagent" : undefined);
+  const sessionId = isChild ? `${rawSessionId}::${agentId}` : rawSessionId;
+  const eventSource: EventSource = isChild ? "claude-hook-child" : options.source;
+
+  const sessionMeta = isChild
+    ? {
+        title: `Subagent · ${agentType} · ${basename(cwd)}`,
+        agentName: `claude-${agentType}`,
+        workspaceRoot: cwd,
+        source: "claude-hook-child" as const,
+        parentSessionId: rawSessionId,
+        agentType,
+        runId: agentId,
+      }
+    : {
+        title: `${options.source === "codex-hook" ? "Codex" : "Claude"} · ${basename(cwd)}`,
+        agentName: options.source === "codex-hook" ? "codex" : "claude-code",
+        workspaceRoot: cwd,
+      };
+
+  if (hookName === "SubagentStart") {
+    if (isChild) {
+      await postJson(options, "/api/sessions", {
+        id: sessionId,
+        title: sessionMeta.title,
+        agentName: sessionMeta.agentName,
+        workspaceRoot: sessionMeta.workspaceRoot,
+        source: "claude-hook-child",
+        parentSessionId: rawSessionId,
+        agentType,
+        runId: agentId,
+      });
+    }
+    return;
+  }
+
+  if (hookName === "SubagentStop") {
+    if (isChild) {
+      await postIngest(options, {
+        sessionId,
+        session: sessionMeta,
+        event: {
+          type: "session_end",
+          source: eventSource,
+          payload: {
+            status: "completed",
+            summary: typeof payload.reason === "string" ? payload.reason : undefined,
+          },
+        },
+      });
+    }
+    return;
+  }
 
   if (hookName === "PreToolUse") {
     const isFileMutation =
@@ -120,6 +216,37 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
     const input = payload.tool_input ?? {};
     const target = resolveInputPath(input, cwd);
 
+    if (lowerTool === "task" || lowerTool === "agent") {
+      const description = typeof input.description === "string" ? input.description : undefined;
+      const promptInput = typeof input.prompt === "string" ? input.prompt : undefined;
+      const agentName =
+        (typeof input.subagent_type === "string" && input.subagent_type.trim()) ||
+        (typeof input.agent_name === "string" && input.agent_name.trim()) ||
+        "subagent";
+      const responseObj =
+        payload.tool_response && typeof payload.tool_response === "object"
+          ? (payload.tool_response as Record<string, unknown>)
+          : undefined;
+      const isError = Boolean(responseObj?.is_error);
+      await postIngest(options, {
+        sessionId,
+        session: sessionMeta,
+        event: {
+          type: "subagent",
+          source: eventSource,
+          toolCallId: toolUseId || undefined,
+          payload: {
+            agentName,
+            task: description ?? promptInput ?? "",
+            prompt: promptInput,
+            status: isError ? "error" : "ok",
+            runId: extractHookRunId(payload.tool_response),
+          },
+        },
+      });
+      return;
+    }
+
     if (lowerTool === "edit" || lowerTool === "write" || lowerTool === "multiedit" || lowerTool === "apply_patch") {
       if (target) {
         const snapPath = toolUseId
@@ -139,7 +266,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
           session: sessionMeta,
           event: {
             type: "file_edit",
-            source: options.source,
+            source: eventSource,
             toolCallId: toolUseId || undefined,
             payload: {
               path: displayPath(target, cwd),
@@ -159,7 +286,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         session: sessionMeta,
         event: {
           type: "file_read",
-          source: options.source,
+          source: eventSource,
           toolCallId: toolUseId || undefined,
           payload: {
             path: target ? displayPath(target, cwd) : String(input.file_path ?? input.path ?? "unknown"),
@@ -180,7 +307,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         session: sessionMeta,
         event: {
           type: "explore",
-          source: options.source,
+          source: eventSource,
           toolCallId: toolUseId || undefined,
           payload: {
             path: target ? displayPath(target, cwd) : ".",
@@ -203,7 +330,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         session: sessionMeta,
         event: {
           type: "command",
-          source: options.source,
+          source: eventSource,
           toolCallId: toolUseId || undefined,
           payload: {
             command: String(input.command ?? ""),
@@ -221,7 +348,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
       session: sessionMeta,
       event: {
         type: "tool_call",
-        source: options.source,
+        source: eventSource,
         toolCallId: toolUseId || undefined,
         payload: {
           toolName: toolName || "tool",
@@ -243,7 +370,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
       session: sessionMeta,
       event: {
         type: "session_end",
-        source: options.source,
+        source: eventSource,
         payload: {
           status: "completed",
           summary: typeof payload.reason === "string" ? payload.reason : undefined,

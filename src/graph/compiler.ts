@@ -5,12 +5,14 @@ import type {
   ExplorePayload,
   FileEditPayload,
   FileReadPayload,
+  GraphBranch,
   GraphEdge,
   GraphNode,
   LayoutMode,
   PhaseFrame,
   SessionEndPayload,
   SessionStartPayload,
+  SubagentPayload,
   ThoughtPayload,
   ToolCallPayload,
   TraceEvent,
@@ -171,6 +173,15 @@ function buildNodeMeta(events: TraceEvent[]): {
         status: p.status,
       };
     }
+    case "subagent": {
+      const p = first.payload as SubagentPayload;
+      const status = p.status === "error" ? "error" : p.status === "running" ? undefined : "ok";
+      return {
+        title: `Subagent · ${truncateText(p.agentName, 16)}`,
+        subtitle: truncateText(p.task || p.summary || p.status, 30),
+        status,
+      };
+    }
   }
 }
 
@@ -186,14 +197,17 @@ function canCollapse(group: TraceEvent[], next: TraceEvent): boolean {
   return Boolean(prevPath && nextPath && prevPath === nextPath);
 }
 
-export function compileGraph(
-  session: TraceSession,
-  events: TraceEvent[],
-  layout: LayoutMode = "wrapped",
-): CompiledGraph {
-  const sorted = [...events].sort((a, b) => a.seq - b.seq);
+export interface CompileChildInput {
+  session: TraceSession;
+  events: TraceEvent[];
+}
 
-  // 1. Collapse consecutive file_read or file_edit on the same file within the same turn
+const BRANCH_GAP_Y = 84;
+const BRANCH_PAD_X = 32;
+const BRANCH_PAD_TOP = 52;
+const BRANCH_PAD_BOTTOM = 28;
+
+function collapseGroups(sorted: TraceEvent[]): TraceEvent[][] {
   const groups: TraceEvent[][] = [];
   for (const event of sorted) {
     const lastGroup = groups[groups.length - 1];
@@ -203,9 +217,16 @@ export function compileGraph(
       groups.push([event]);
     }
   }
+  return groups;
+}
 
-  // 2. Build nodes with deterministic positions
-  const nodes: GraphNode[] = groups.map((group, index) => {
+function buildNodesForSession(
+  sessionId: string,
+  groups: TraceEvent[][],
+  layout: LayoutMode,
+  seedPrefix: string,
+): GraphNode[] {
+  return groups.map((group, index) => {
     const first = group[0];
     const last = group[group.length - 1];
     const meta = buildNodeMeta(group);
@@ -249,15 +270,17 @@ export function compileGraph(
       status: meta.status,
       stats: meta.stats,
       filePath: meta.filePath,
+      sessionId,
       x: Math.round(x),
       y: Math.round(y),
       width,
       height,
-      seed: deterministicSeed(`${session.id}:${first.id}`),
+      seed: deterministicSeed(`${seedPrefix}:${first.id}`),
     };
   });
+}
 
-  // 3. Build sequence edges + dashed read->edit file reference edges
+function buildSequenceEdges(nodes: GraphNode[]): GraphEdge[] {
   const edges: GraphEdge[] = [];
   for (let i = 1; i < nodes.length; i++) {
     const prev = nodes[i - 1];
@@ -270,7 +293,11 @@ export function compileGraph(
       dashed: false,
     });
   }
+  return edges;
+}
 
+function buildReferenceEdges(nodes: GraphNode[], existing: GraphEdge[]): GraphEdge[] {
+  const edges: GraphEdge[] = [];
   const lastReadByPath = new Map<string, GraphNode>();
   for (const node of nodes) {
     if (node.type === "file_read" && node.filePath) {
@@ -278,7 +305,7 @@ export function compileGraph(
     } else if (node.type === "file_edit" && node.filePath) {
       const readNode = lastReadByPath.get(node.filePath);
       if (readNode && readNode.id !== node.id) {
-        const alreadyAdjacent = edges.some(
+        const alreadyAdjacent = existing.some(
           (e) => e.kind === "sequence" && e.from === readNode.id && e.to === node.id,
         );
         edges.push({
@@ -292,8 +319,10 @@ export function compileGraph(
       }
     }
   }
+  return edges;
+}
 
-  // 4. Build contiguous semantic phase frames (Explore / Edit / Verify)
+function buildPhases(sessionId: string, nodes: GraphNode[], layout: LayoutMode): PhaseFrame[] {
   const phases: PhaseFrame[] = [];
   let activePhase: { kind: PhaseFrame["kind"]; nodes: GraphNode[] } | null = null;
 
@@ -318,7 +347,7 @@ export function compileGraph(
       y: Math.round(minY),
       width: Math.round(maxX - minX),
       height: Math.round(maxY - minY),
-      seed: deterministicSeed(`${session.id}:${phaseId}`),
+      seed: deterministicSeed(`${sessionId}:${phaseId}`),
     });
     activePhase = null;
   };
@@ -344,13 +373,182 @@ export function compileGraph(
     }
   }
   flushPhase();
+  return phases;
+}
 
-  // 5. Compute canvas bounds and summary counters
-  const maxX = nodes.length
-    ? Math.max(...nodes.map((n) => n.x + n.width), ...phases.map((p) => p.x + p.width)) + MARGIN_X
+function findAnchorNode(rootNodes: GraphNode[], rootEvents: TraceEvent[], child: TraceSession): string {
+  const nodeByEventId = new Map<string, GraphNode>();
+  for (const node of rootNodes) {
+    for (const eventId of node.eventIds) nodeByEventId.set(eventId, node);
+  }
+
+  // 1. Exact anchor via the spawning tool call id
+  if (child.originToolCallId) {
+    for (const ev of rootEvents) {
+      if (ev.toolCallId === child.originToolCallId) {
+        const node = nodeByEventId.get(ev.id);
+        if (node) return node.id;
+      }
+    }
+  }
+
+  // 2. Exact anchor via runId recorded in a parent subagent event
+  if (child.runId) {
+    for (const ev of rootEvents) {
+      if (ev.type !== "subagent") continue;
+      const payload = ev.payload as SubagentPayload;
+      if (payload.runId === child.runId) {
+        const node = nodeByEventId.get(ev.id);
+        if (node) return node.id;
+      }
+    }
+  }
+
+  // 3. Correlate the closest parent subagent node created before the child appeared
+  const subagentNodes = rootNodes
+    .filter((n) => n.type === "subagent" && n.timestamp <= child.createdAt)
+    .sort((a, b) => b.timestamp - a.timestamp);
+  if (subagentNodes.length > 0) return subagentNodes[0].id;
+
+  // 4. Fallback: nearest preceding root node
+  let fallback: GraphNode | undefined;
+  for (const node of rootNodes) {
+    if (node.timestamp <= child.createdAt) fallback = node;
+  }
+  return fallback?.id ?? rootNodes[rootNodes.length - 1]?.id ?? "";
+}
+
+function branchStatus(child: TraceSession, events: TraceEvent[]): GraphBranch["status"] {
+  const end = [...events].reverse().find((ev) => ev.type === "session_end");
+  if (end && (end.payload as SessionEndPayload).status === "failed") return "error";
+  if (child.status === "failed") return "error";
+  if (child.status === "active") return "running";
+  return "ok";
+}
+
+export function compileGraph(
+  session: TraceSession,
+  events: TraceEvent[],
+  layout: LayoutMode = "wrapped",
+  children: CompileChildInput[] = [],
+): CompiledGraph {
+  const sorted = [...events].sort((a, b) => a.seq - b.seq);
+  const rootGroups = collapseGroups(sorted);
+  const rootNodes = buildNodesForSession(session.id, rootGroups, layout, session.id);
+  const phases = buildPhases(session.id, rootNodes, layout);
+
+  const allNodes: GraphNode[] = [...rootNodes];
+  const edges: GraphEdge[] = [];
+  edges.push(...buildSequenceEdges(rootNodes));
+  edges.push(...buildReferenceEdges(rootNodes, edges));
+
+  const rootBottom = rootNodes.length
+    ? Math.max(
+        ...rootNodes.map((n) => n.y + n.height),
+        ...phases.map((p) => p.y + p.height),
+      )
+    : MARGIN_Y + 200;
+
+  const branches: GraphBranch[] = [];
+  let cursorY = rootBottom + BRANCH_GAP_Y;
+
+  for (const child of children) {
+    const childSorted = [...child.events].sort((a, b) => a.seq - b.seq);
+    // The branch header already summarizes this child session lifecycle.
+    const visibleChildEvents = childSorted.filter(
+      (ev) => ev.type !== "session_start" && ev.type !== "session_end",
+    );
+    const childGroups = collapseGroups(visibleChildEvents);
+    const childNodes = buildNodesForSession(child.session.id, childGroups, layout, child.session.id);
+    const agentName = child.session.agentName || "subagent";
+    for (const node of childNodes) {
+      node.branchId = child.session.id;
+      node.agentName = agentName;
+    }
+
+    const anchorNodeId = findAnchorNode(rootNodes, sorted, child.session);
+    const startEv = childSorted.find((ev) => ev.type === "session_start");
+    const task =
+      child.session.prompt ??
+      (startEv ? ((startEv.payload as SessionStartPayload).prompt ?? "") : "");
+
+    if (childNodes.length > 0) {
+      const minX = Math.min(...childNodes.map((n) => n.x));
+      const minY = Math.min(...childNodes.map((n) => n.y));
+      const maxX = Math.max(...childNodes.map((n) => n.x + n.width));
+      const maxY = Math.max(...childNodes.map((n) => n.y + n.height));
+      const dy = cursorY + BRANCH_PAD_TOP - minY;
+      for (const node of childNodes) node.y = Math.round(node.y + dy);
+
+      const frameX = Math.min(MARGIN_X - 24, minX - BRANCH_PAD_X);
+      const frameY = cursorY;
+      const frameWidth = Math.max(320, maxX - minX + BRANCH_PAD_X * 2);
+      const frameHeight = maxY - minY + BRANCH_PAD_TOP + BRANCH_PAD_BOTTOM;
+
+      branches.push({
+        id: child.session.id,
+        anchorNodeId,
+        agentName,
+        task,
+        status: branchStatus(child.session, childSorted),
+        runId: child.session.runId,
+        nodeIds: childNodes.map((n) => n.id),
+        eventIds: childSorted.map((e) => e.id),
+        x: Math.round(frameX),
+        y: Math.round(frameY),
+        width: Math.round(frameWidth),
+        height: Math.round(frameHeight),
+        seed: deterministicSeed(`${session.id}:branch:${child.session.id}`),
+      });
+
+      if (anchorNodeId) {
+        edges.push({
+          id: `branch_${anchorNodeId}_${childNodes[0].id}`,
+          from: anchorNodeId,
+          to: childNodes[0].id,
+          kind: "branch",
+          label: `subagent ${agentName}`,
+          dashed: true,
+        });
+      }
+      edges.push(...buildSequenceEdges(childNodes));
+      edges.push(...buildReferenceEdges(childNodes, edges));
+      allNodes.push(...childNodes);
+      cursorY = frameY + frameHeight + BRANCH_GAP_Y;
+    } else {
+      branches.push({
+        id: child.session.id,
+        anchorNodeId,
+        agentName,
+        task,
+        status: branchStatus(child.session, childSorted),
+        runId: child.session.runId,
+        nodeIds: [],
+        eventIds: childSorted.map((e) => e.id),
+        x: MARGIN_X - 24,
+        y: Math.round(cursorY),
+        width: 420,
+        height: 110,
+        seed: deterministicSeed(`${session.id}:branch:${child.session.id}`),
+      });
+      cursorY += 110 + BRANCH_GAP_Y;
+    }
+  }
+
+  // Canvas bounds include every branch frame and node
+  const maxX = allNodes.length
+    ? Math.max(
+        ...allNodes.map((n) => n.x + n.width),
+        ...phases.map((p) => p.x + p.width),
+        ...branches.map((b) => b.x + b.width),
+      ) + MARGIN_X
     : 800;
-  const maxY = nodes.length
-    ? Math.max(...nodes.map((n) => n.y + n.height), ...phases.map((p) => p.y + p.height)) + MARGIN_Y
+  const maxY = allNodes.length || branches.length
+    ? Math.max(
+        ...allNodes.map((n) => n.y + n.height),
+        ...phases.map((p) => p.y + p.height),
+        ...branches.map((b) => b.y + b.height),
+      ) + MARGIN_Y
     : 500;
 
   let filesRead = 0;
@@ -362,7 +560,12 @@ export function compileGraph(
   let totalAdditions = 0;
   let totalDeletions = 0;
 
-  for (const ev of sorted) {
+  const allEvents: TraceEvent[] = [
+    ...sorted,
+    ...children.flatMap((child) => [...child.events].sort((a, b) => a.seq - b.seq)),
+  ];
+
+  for (const ev of allEvents) {
     if (ev.type === "file_read") filesRead++;
     else if (ev.type === "file_edit") {
       filesEdited++;
@@ -378,22 +581,24 @@ export function compileGraph(
   return {
     session,
     layout,
-    nodes,
+    nodes: allNodes,
     edges,
     phases,
+    branches,
     bounds: {
       width: Math.max(800, Math.round(maxX)),
       height: Math.max(480, Math.round(maxY)),
     },
     summary: {
-      totalNodes: nodes.length,
-      totalEvents: sorted.length,
+      totalNodes: allNodes.length,
+      totalEvents: allEvents.length,
       filesRead,
       filesEdited,
       foldersExplored,
       commandsRun,
       toolsCalled,
       thoughtsRecorded,
+      subagents: children.length,
       totalAdditions,
       totalDeletions,
     },
