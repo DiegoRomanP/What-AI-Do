@@ -28,6 +28,8 @@ import type {
 } from "../graph/types";
 import type { TraceBus } from "../store/bus";
 import type { TraceStore } from "../store/sqlite";
+import { analyzeProcesses } from "../wad/analyzer";
+import { detectWadPlatform } from "../wad/platform";
 import {
   buildAuthCookieHeader,
   constantTimeEquals,
@@ -93,6 +95,19 @@ const MCP_UNAUTHORIZED_HEADERS = {
 };
 
 const LOCAL_ORIGIN_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+function parseBoundedIntParam(raw: string | null, fallback: number, min: number, max: number): number {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function errorMessage(err: unknown): string {
+  return redactSecrets(err instanceof Error ? err.message : String(err));
+}
 
 function isLocalOrigin(origin: string): boolean {
   try {
@@ -648,6 +663,17 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
         return Response.json({ sessions: store.listSessions(100) });
       }
 
+      // REST API: aggregated WAD process insights across the most recent sessions
+      if (pathname === "/api/wad/insights" && req.method === "GET") {
+        const last = parseBoundedIntParam(url.searchParams.get("last"), 5, 1, 50);
+        try {
+          const report = analyzeProcesses({ store, lastN: last, platform: "pi" });
+          return Response.json(report);
+        } catch (err) {
+          return Response.json({ error: errorMessage(err) }, { status: 500 });
+        }
+      }
+
       if (pathname === "/api/sessions" && req.method === "POST") {
         const body = (await req.json()) as {
           id?: string;
@@ -854,6 +880,26 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
         if (subRoute === "children" && req.method === "GET") {
           return Response.json({ sessions: store.listChildSessions(sessionId) });
+        }
+
+        if (subRoute === "analysis" && req.method === "GET") {
+          const rawLast = url.searchParams.get("last") ?? url.searchParams.get("limit");
+          const lastN = rawLast ? parseBoundedIntParam(rawLast, 10, 1, 50) : undefined;
+          try {
+            const report = analyzeProcesses({
+              store,
+              sessionId,
+              lastN,
+              includeChildren: true,
+              projectDir: session.workspaceRoot,
+              platform: session.workspaceRoot
+                ? detectWadPlatform({ cwd: session.workspaceRoot }).platform
+                : "pi",
+            });
+            return Response.json(report);
+          } catch (err) {
+            return Response.json({ error: errorMessage(err) }, { status: 500 });
+          }
         }
 
         if (subRoute === "resolve-link" && req.method === "POST") {

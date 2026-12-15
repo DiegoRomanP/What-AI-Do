@@ -1,4 +1,5 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { computeStructuredDiff } from "../capture/diff";
 import {
@@ -8,9 +9,17 @@ import {
   truncateThought,
 } from "../capture/redaction";
 import { compileGraph } from "../graph/compiler";
-import type { EventType, LayoutMode, TraceEvent, TraceEventInput } from "../graph/types";
+import type {
+  EventType,
+  LayoutMode,
+  TraceEvent,
+  TraceEventInput,
+  TraceSession,
+} from "../graph/types";
 import type { TraceBus } from "../store/bus";
 import type { TraceStore } from "../store/sqlite";
+import { analyzeProcesses } from "../wad/analyzer";
+import { detectWadPlatform } from "../wad/platform";
 
 export interface McpServerDeps {
   store: TraceStore;
@@ -51,6 +60,39 @@ function jsonContent(data: unknown) {
   return {
     content: [{ type: "text" as const, text: JSON.stringify(data) }],
   };
+}
+
+const MCP_EVENT_TYPES = [
+  "session_start",
+  "thought",
+  "explore",
+  "file_read",
+  "file_edit",
+  "tool_call",
+  "command",
+  "subagent",
+  "session_end",
+] as const;
+
+function redactSession(session: TraceSession): TraceSession {
+  return {
+    ...session,
+    title: redactSecrets(session.title),
+    agentName: redactSecrets(session.agentName),
+    model: session.model ? redactSecrets(session.model) : undefined,
+    workspaceRoot: session.workspaceRoot ? redactSecrets(session.workspaceRoot) : undefined,
+    prompt: session.prompt ? redactSecrets(session.prompt) : undefined,
+    summary: session.summary ? redactSecrets(session.summary) : undefined,
+  };
+}
+
+function matchesWorkspaceRoot(session: TraceSession, workspaceRoot: string): boolean {
+  if (!session.workspaceRoot) return false;
+  try {
+    return resolve(session.workspaceRoot) === resolve(workspaceRoot);
+  } catch {
+    return session.workspaceRoot === workspaceRoot;
+  }
 }
 
 export function createMcpServer({ store, bus, viewerBaseUrl }: McpServerDeps): McpServer {
@@ -452,6 +494,148 @@ export function createMcpServer({ store, bus, viewerBaseUrl }: McpServerDeps): M
         data: { deletedCount, all: true },
       });
       return jsonContent({ ok: true, deletedSessions: deletedCount });
+    },
+  );
+
+  server.registerTool(
+    "list_sessions",
+    {
+      title: "List Trace Sessions",
+      description:
+        "List recent trace sessions with counters and status (read-only). Use it to locate the current session before inspect or analysis calls.",
+      inputSchema: {
+        limit: z.number().int().min(1).max(200).default(50),
+        status: z.enum(["active", "completed", "failed", "stopped"]).optional(),
+        workspaceRoot: z.string().max(500).optional(),
+        includeChildren: z.boolean().default(true),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ limit, status, workspaceRoot, includeChildren }) => {
+      let sessions = store.listSessions(10000);
+      if (status) sessions = sessions.filter((session) => session.status === status);
+      if (workspaceRoot) {
+        sessions = sessions.filter((session) => matchesWorkspaceRoot(session, workspaceRoot));
+      }
+      if (!includeChildren) {
+        sessions = sessions.filter((session) => !session.parentSessionId);
+      }
+      const page = sessions.slice(0, limit).map((session) => redactSession(session));
+      return jsonContent({
+        ok: true,
+        total: sessions.length,
+        count: page.length,
+        sessions: page,
+      });
+    },
+  );
+
+  server.registerTool(
+    "get_session_events",
+    {
+      title: "Get Session Events",
+      description:
+        "Read bounded, structured, redacted trace events for a session and optionally its child subagent sessions (read-only).",
+      inputSchema: {
+        sessionId: z.string().optional(),
+        offset: z.number().int().nonnegative().default(0),
+        limit: z.number().int().min(1).max(200).default(100),
+        types: z.array(z.enum(MCP_EVENT_TYPES)).max(9).optional(),
+        includeChildren: z.boolean().default(true),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId, offset, limit, types, includeChildren }) => {
+      let rootId = sessionId;
+      if (!rootId) {
+        const latest = store.getLatestActiveSession() ?? store.listSessions(1)[0] ?? null;
+        if (!latest) {
+          return jsonContent({ ok: false, error: "No sessions available" });
+        }
+        rootId = latest.id;
+      }
+      const root = store.getSession(rootId);
+      if (!root) {
+        return jsonContent({ ok: false, error: `Session not found: ${rootId}` });
+      }
+
+      const orderedSessions: TraceSession[] = [root];
+      if (includeChildren) {
+        const all = store.listSessions(10000);
+        const seen = new Set<string>([root.id]);
+        for (let i = 0; i < orderedSessions.length; i += 1) {
+          const current = orderedSessions[i];
+          const children = all
+            .filter((candidate) => candidate.parentSessionId === current.id && !seen.has(candidate.id))
+            .sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+          for (const child of children) {
+            seen.add(child.id);
+            orderedSessions.push(child);
+          }
+        }
+      }
+
+      const typeFilter = types && types.length > 0 ? new Set<string>(types) : null;
+      const events: TraceEvent[] = [];
+      for (const session of orderedSessions) {
+        for (const event of store.getSessionEvents(session.id)) {
+          if (typeFilter && !typeFilter.has(event.type)) continue;
+          events.push(event);
+        }
+      }
+
+      const total = events.length;
+      const page = events.slice(offset, offset + limit).map((event) => sanitizeUnknown(event));
+      return jsonContent({
+        ok: true,
+        sessionId: root.id,
+        sessionIds: orderedSessions.map((session) => session.id),
+        total,
+        offset,
+        limit,
+        hasMore: offset + page.length < total,
+        events: page,
+      });
+    },
+  );
+
+  server.registerTool(
+    "analyze_session_process",
+    {
+      title: "Analyze Agent Process",
+      description:
+        "Run the deterministic WAD process analyzer over one session or the most recent sessions (read-only). Returns metrics, evidence-backed findings and typed agent/skill/hook proposals. Never writes files or ledger entries.",
+      inputSchema: {
+        sessionId: z.string().optional(),
+        lastN: z.number().int().min(1).max(50).optional(),
+        workspaceRoot: z.string().max(500).optional(),
+        projectDir: z.string().max(500).optional(),
+        includeHooksLog: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId, lastN, workspaceRoot, projectDir, includeHooksLog }) => {
+      try {
+        const platform = projectDir
+          ? detectWadPlatform({ cwd: projectDir }).platform
+          : "pi";
+        const report = analyzeProcesses({
+          store,
+          sessionId,
+          lastN,
+          workspaceRoot,
+          projectDir,
+          includeChildren: true,
+          includeHooksLog,
+          platform,
+        });
+        return jsonContent(report);
+      } catch (err) {
+        return jsonContent({
+          ok: false,
+          error: err instanceof Error ? redactSecrets(err.message) : "Process analysis failed",
+        });
+      }
     },
   );
 

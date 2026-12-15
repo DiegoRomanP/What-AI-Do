@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { WorkspaceWatcher } from "./capture/watcher";
 import { createMcpServer } from "./server/mcp";
@@ -9,6 +10,8 @@ import { installForPlatform, type McpTransport, type Platform } from "./install"
 import { detectWadPlatform, type WadPlatform } from "./wad/platform";
 import { installWad } from "./wad/install";
 import { evaluateWad } from "./wad/evaluator";
+import { analyzeProcesses } from "./wad/analyzer";
+import { loadLearningLedger, recordProposalInLedger } from "./wad/ledger";
 import { TraceBus } from "./store/bus";
 import { TraceStore } from "./store/sqlite";
 
@@ -255,8 +258,144 @@ async function main() {
       return;
     }
 
+    if (subcommand === "analyze") {
+      const sessionId = getFlag(args, "--session");
+      if (hasFlag(args, "--session") && !sessionId) {
+        console.error("Missing value for --session");
+        process.exit(1);
+      }
+      const lastRaw = getFlag(args, "--last");
+      if (hasFlag(args, "--last") && !lastRaw) {
+        console.error("Missing value for --last");
+        process.exit(1);
+      }
+      let lastN: number | undefined;
+      if (lastRaw !== undefined) {
+        const parsed = Number(lastRaw);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+          console.error(`Invalid --last value: ${lastRaw} (use an integer between 1 and 100)`);
+          process.exit(1);
+        }
+        lastN = parsed;
+      }
+      const dbFlag = getFlag(args, "--db");
+      if (hasFlag(args, "--db") && !dbFlag) {
+        console.error("Missing value for --db");
+        process.exit(1);
+      }
+      const analyzeDbPath =
+        dbFlag ?? (projectFlag ? join(projectDir, ".what-ai-do", "traces.db") : dbPath);
+      if (!existsSync(analyzeDbPath)) {
+        console.error(`Trace database not found: ${analyzeDbPath}`);
+        process.exit(1);
+      }
+
+      const platform =
+        (platformFlag as WadPlatform | undefined) ??
+        detectWadPlatform({ cwd: projectDir }).platform;
+      const store = new TraceStore(analyzeDbPath);
+      let exitCode = 0;
+      try {
+        const report = analyzeProcesses({
+          store,
+          sessionId,
+          lastN,
+          projectDir,
+          platform,
+        });
+
+        let ledgerSummary:
+          | {
+              path: string;
+              created: number;
+              updated: number;
+              entries: number;
+              recorded: Array<{ fingerprint: string; created: boolean; changed: boolean }>;
+            }
+          | undefined;
+        if (hasFlag(args, "--record-ledger")) {
+          let created = 0;
+          let updated = 0;
+          let ledgerPath = "";
+          const recorded: Array<{ fingerprint: string; created: boolean; changed: boolean }> = [];
+          for (const proposal of report.proposals) {
+            const result = recordProposalInLedger(projectDir, proposal, {
+              metricsBefore: report.metrics,
+            });
+            ledgerPath = result.path;
+            if (result.created) created += 1;
+            else if (result.changed) updated += 1;
+            recorded.push({
+              fingerprint: result.entry.fingerprint,
+              created: result.created,
+              changed: result.changed,
+            });
+          }
+          const loaded = loadLearningLedger(projectDir);
+          ledgerSummary = {
+            path:
+              ledgerPath ||
+              loaded.path ||
+              join(projectDir, ".what-ai-do", "wad-learning.json"),
+            created,
+            updated,
+            entries: loaded.ledger.entries.length,
+            recorded,
+          };
+        }
+
+        if (hasFlag(args, "--json")) {
+          const payload = ledgerSummary ? { ...report, ledger: ledgerSummary } : report;
+          console.log(JSON.stringify(payload, null, 2));
+        } else {
+          console.log(`platform: ${platform}`);
+          console.log(
+            `analyzed sessions: ${report.analyzedSessions.length}${
+              report.analyzedSessions.length > 0
+                ? ` (${report.analyzedSessions.join(", ")})`
+                : ""
+            }`,
+          );
+          console.log("metrics:");
+          for (const [key, value] of Object.entries(report.metrics)) {
+            console.log(`  ${key}: ${value}`);
+          }
+          if (report.baselineComparison) {
+            console.log(
+              `baseline: ${report.baselineComparison.baselineSessions} prior session(s), improved=${report.baselineComparison.improved}`,
+            );
+          }
+          console.log(`findings: ${report.findings.length}`);
+          for (const finding of report.findings) {
+            const seqs = finding.evidence.seqs.length > 0 ? finding.evidence.seqs.join(",") : "-";
+            console.log(
+              `  [${finding.severity}] ${finding.category} — ${finding.title} (session=${finding.evidence.sessionId}, seq=${seqs})`,
+            );
+          }
+          console.log(`proposals: ${report.proposals.length}`);
+          for (const proposal of report.proposals) {
+            console.log(
+              `  [${proposal.kind}] ${proposal.title} -> ${proposal.suggestedArtifactPath} (${proposal.fingerprint})`,
+            );
+          }
+          if (ledgerSummary) {
+            console.log(
+              `ledger: created=${ledgerSummary.created} updated=${ledgerSummary.updated} entries=${ledgerSummary.entries} path=${ledgerSummary.path}`,
+            );
+          }
+        }
+      } catch (err) {
+        console.error(err instanceof Error ? err.message : String(err));
+        exitCode = 1;
+      } finally {
+        store.close();
+      }
+      if (exitCode !== 0) process.exit(1);
+      return;
+    }
+
     console.error(`Unknown wad subcommand: ${subcommand ?? "(missing)"}`);
-    console.error("Usage: bun run src/cli.ts wad <detect|install|evaluate> [options]");
+    console.error("Usage: bun run src/cli.ts wad <detect|install|evaluate|analyze> [options]");
     process.exit(1);
   }
 
@@ -270,6 +409,9 @@ async function main() {
   console.error("  wad detect [--project DIR] [--json]");
   console.error("  wad install [--platform P] [--project DIR] [--dry-run]");
   console.error("  wad evaluate [--project DIR] [--platform P] [--json]");
+  console.error(
+    "  wad analyze [--session ID] [--last N] [--db PATH] [--project DIR] [--record-ledger] [--json]",
+  );
   process.exit(1);
 }
 
