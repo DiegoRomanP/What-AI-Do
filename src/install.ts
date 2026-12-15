@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 export type Platform = "pi" | "claude" | "opencode";
+export type McpTransport = "stdio" | "http";
 
 export interface InstallOptions {
   homeDir?: string;
@@ -12,6 +13,8 @@ export interface InstallOptions {
   dryRun?: boolean;
   project?: boolean;
   configDir?: string;
+  mcp?: boolean;
+  transport?: McpTransport;
 }
 
 export interface InstallAction {
@@ -31,6 +34,9 @@ const ADAPTERS_DIR = join(REPO_ROOT, "adapters");
 const PI_BRIDGE_PATH = join(ADAPTERS_DIR, "pi-bridge.ts");
 const HOOK_CLI_PATH = join(ADAPTERS_DIR, "hook-cli.ts");
 const OPENCODE_PLUGIN_PATH = join(ADAPTERS_DIR, "opencode-plugin.ts");
+const CLI_PATH = join(REPO_ROOT, "src", "cli.ts");
+const PI_MCP_SERVER_NAME = "what-ai-do";
+const PI_BEARER_TOKEN_ENV = "WHAT_AI_DO_TOKEN";
 
 const CLAUDE_HOOK_EVENTS = [
   "PreToolUse",
@@ -105,7 +111,148 @@ function shimContent(adapterPath: string): string {
   return `export { default } from ${JSON.stringify(adapterPath)};\n`;
 }
 
-function installPi(ctx: ResolvedInstallContext): InstallResult {
+export function desiredPiMcpServerConfig(
+  transport: McpTransport,
+  serverUrl: string,
+): Record<string, unknown> {
+  if (transport === "stdio") {
+    return {
+      command: "bun",
+      args: ["run", CLI_PATH, "--stdio"],
+    };
+  }
+  return {
+    url: `${serverUrl.replace(/\/+$/, "")}/mcp`,
+    auth: "bearer",
+    bearerTokenEnv: PI_BEARER_TOKEN_ENV,
+  };
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  if (value && typeof value === "object") {
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function mergePiMcpConfig(
+  opts: InstallOptions,
+  ctx: ResolvedInstallContext,
+  transport: McpTransport,
+): InstallAction {
+  const configPath = opts.project
+    ? join(ctx.projectDir, ".pi", "mcp.json")
+    : join(ctx.homeDir, ".pi", "agent", "mcp.json");
+  const desired = desiredPiMcpServerConfig(transport, ctx.serverUrl);
+
+  let root: Record<string, unknown> = {};
+  let existed = false;
+  if (existsSync(configPath)) {
+    existed = true;
+    let raw: string;
+    try {
+      raw = readFileSync(configPath, "utf8");
+    } catch {
+      return {
+        kind: "skip",
+        path: configPath,
+        description: "Existing Pi MCP config could not be read; update it manually",
+      };
+    }
+    if (raw.trim() !== "") {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return {
+            kind: "skip",
+            path: configPath,
+            description: "Existing Pi MCP config is not a JSON object; update it manually",
+          };
+        }
+        root = parsed as Record<string, unknown>;
+      } catch {
+        return {
+          kind: "skip",
+          path: configPath,
+          description: "Existing Pi MCP config is not valid JSON; update it manually",
+        };
+      }
+    }
+  }
+
+  const currentServers = root.mcpServers;
+  if (
+    currentServers !== undefined &&
+    (!currentServers || typeof currentServers !== "object" || Array.isArray(currentServers))
+  ) {
+    return {
+      kind: "skip",
+      path: configPath,
+      description: "Existing Pi MCP config mcpServers field has an unexpected shape; update it manually",
+    };
+  }
+  const mcpServers: Record<string, unknown> = currentServers
+    ? { ...(currentServers as Record<string, unknown>) }
+    : {};
+  const existingEntry = mcpServers[PI_MCP_SERVER_NAME];
+
+  if (
+    existingEntry !== undefined &&
+    canonicalJson(existingEntry) === canonicalJson(desired)
+  ) {
+    return {
+      kind: "skip",
+      path: configPath,
+      description: `Pi MCP config already up to date for ${PI_MCP_SERVER_NAME} (${transport})`,
+    };
+  }
+
+  mcpServers[PI_MCP_SERVER_NAME] = desired;
+  const next = { ...root, mcpServers };
+  if (!ctx.dryRun) {
+    mkdirSync(dirname(configPath), { recursive: true });
+    writeFileSync(configPath, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+  }
+
+  return {
+    kind: existed ? "merge" : "write",
+    path: configPath,
+    description: `Configure Pi MCP server ${PI_MCP_SERVER_NAME} using ${transport} transport (no embedded secrets)`,
+  };
+}
+
+function piMcpCacheWarning(homeDir: string): string | undefined {
+  const cachePath = join(homeDir, ".pi", "agent", "mcp-cache.json");
+  if (!existsSync(cachePath)) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(cachePath, "utf8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    const servers = (parsed as Record<string, unknown>).servers;
+    const entry =
+      servers && typeof servers === "object" && !Array.isArray(servers)
+        ? (servers as Record<string, unknown>)[PI_MCP_SERVER_NAME]
+        : undefined;
+    if (
+      entry &&
+      typeof entry === "object" &&
+      !Array.isArray(entry) &&
+      (entry as Record<string, unknown>).discoveryFailed === true
+    ) {
+      return `Warning: ${cachePath} records discoveryFailed: true for ${PI_MCP_SERVER_NAME}. Remove the ${PI_MCP_SERVER_NAME} entry from that cache file (or delete it) and let Pi rediscover after restarting.`;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function installPi(opts: InstallOptions, ctx: ResolvedInstallContext): InstallResult {
   const shimPath = join(ctx.homeDir, ".pi", "agent", "extensions", "mcp-what-ai-do.ts");
   const action = writeOrPlanFile(
     shimPath,
@@ -113,15 +260,36 @@ function installPi(ctx: ResolvedInstallContext): InstallResult {
     "Write Pi ambient extension shim re-exporting adapters/pi-bridge.ts",
     ctx.dryRun,
   );
+  const actions: InstallAction[] = [action];
+  const notes: string[] = [
+    `Parent sessions: start Pi with \`pi -e adapters/pi-bridge.ts\` (absolute path: ${PI_BRIDGE_PATH}) and optionally set WHAT_AI_DO_URL / WHAT_AI_DO_TOKEN.`,
+    "Background subagents load ambient extensions from ~/.pi/agent/extensions automatically and carry PI_SUBAGENT_PARENT_SESSION, so their traces link to the parent session.",
+    "Foreground subagents are captured via a subagent event summary fallback in the parent session rather than a separate child trace.",
+  ];
+
+  if (opts.mcp) {
+    const transport = opts.transport ?? "stdio";
+    if (transport !== "stdio" && transport !== "http") {
+      throw new Error(`Unsupported Pi MCP transport: ${String(transport)} (use stdio or http)`);
+    }
+    actions.push(mergePiMcpConfig(opts, ctx, transport));
+    if (transport === "http") {
+      notes.push(
+        `Pi MCP HTTP config uses bearerTokenEnv: ${PI_BEARER_TOKEN_ENV}. Export that variable before starting Pi; tokens are never written to mcp.json.`,
+      );
+    } else {
+      notes.push(
+        `Pi MCP stdio config runs ${CLI_PATH} --stdio directly and does not require the HTTP server or a token.`,
+      );
+    }
+    const warning = piMcpCacheWarning(ctx.homeDir);
+    if (warning) notes.push(warning);
+  }
 
   return {
     platform: "pi",
-    actions: [action],
-    notes: [
-      `Parent sessions: start Pi with \`pi -e adapters/pi-bridge.ts\` (absolute path: ${PI_BRIDGE_PATH}) and optionally set WHAT_AI_DO_URL / WHAT_AI_DO_TOKEN.`,
-      "Background subagents load ambient extensions from ~/.pi/agent/extensions automatically and carry PI_SUBAGENT_PARENT_SESSION, so their traces link to the parent session.",
-      "Foreground subagents are captured via a subagent event summary fallback in the parent session rather than a separate child trace.",
-    ],
+    actions,
+    notes,
   };
 }
 
@@ -286,7 +454,7 @@ export function installForPlatform(
   const ctx = resolveContext(options);
   switch (platform) {
     case "pi":
-      return installPi(ctx);
+      return installPi(options, ctx);
     case "claude":
       return installClaude(options, ctx);
     case "opencode":

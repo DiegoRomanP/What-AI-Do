@@ -258,4 +258,156 @@ describe("installForPlatform", () => {
     expect(custom.actions[0]).toMatchObject({ kind: "write", path: customShim });
     expect(existsSync(customShim)).toBe(true);
   });
+
+  test("pi --mcp writes user-scoped stdio config without secrets and is idempotent", () => {
+    const { homeDir, projectDir } = makeTempDirs();
+    const result = installForPlatform("pi", {
+      homeDir,
+      projectDir,
+      serverUrl: SERVER_URL,
+      authToken: "super-secret-token",
+      mcp: true,
+    });
+
+    const configPath = join(homeDir, ".pi", "agent", "mcp.json");
+    expect(result.actions).toHaveLength(2);
+    expect(result.actions[1]).toMatchObject({ kind: "write", path: configPath });
+    const raw = readFileSync(configPath, "utf8");
+    expect(raw).not.toContain("super-secret-token");
+    const parsed = JSON.parse(raw) as { mcpServers: Record<string, unknown> };
+    expect(parsed.mcpServers["what-ai-do"]).toEqual({
+      command: "bun",
+      args: ["run", join(REPO_ROOT, "src", "cli.ts"), "--stdio"],
+    });
+    expect(existsSync(join(projectDir, ".pi", "mcp.json"))).toBe(false);
+
+    const second = installForPlatform("pi", {
+      homeDir,
+      projectDir,
+      serverUrl: SERVER_URL,
+      authToken: "super-secret-token",
+      mcp: true,
+    });
+    expect(second.actions[1]).toMatchObject({ kind: "skip", path: configPath });
+    expect(readFileSync(configPath, "utf8")).toBe(raw);
+  });
+
+  test("pi --mcp --transport http writes project-scoped bearer env config and merges without secrets", () => {
+    const { homeDir, projectDir } = makeTempDirs();
+    const configPath = join(projectDir, ".pi", "mcp.json");
+    mkdirSync(join(projectDir, ".pi"), { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify(
+        {
+          theme: "dark",
+          mcpServers: {
+            other: { command: "other-mcp", args: [] },
+            "what-ai-do": {
+              url: "http://127.0.0.1:9999/mcp",
+              headers: { Authorization: "Bearer old-secret" },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    );
+
+    const result = installForPlatform("pi", {
+      homeDir,
+      projectDir,
+      serverUrl: SERVER_URL,
+      authToken: "new-secret",
+      mcp: true,
+      transport: "http",
+      project: true,
+    });
+
+    expect(result.actions).toHaveLength(2);
+    expect(result.actions[1]).toMatchObject({ kind: "merge", path: configPath });
+    const raw = readFileSync(configPath, "utf8");
+    expect(raw).not.toContain("old-secret");
+    expect(raw).not.toContain("new-secret");
+    const parsed = JSON.parse(raw) as {
+      theme: string;
+      mcpServers: Record<string, unknown>;
+    };
+    expect(parsed.theme).toBe("dark");
+    expect(parsed.mcpServers.other).toEqual({ command: "other-mcp", args: [] });
+    expect(parsed.mcpServers["what-ai-do"]).toEqual({
+      url: `${SERVER_URL}/mcp`,
+      auth: "bearer",
+      bearerTokenEnv: "WHAT_AI_DO_TOKEN",
+    });
+    expect(existsSync(join(homeDir, ".pi", "agent", "mcp.json"))).toBe(false);
+    expect(result.notes.join("\n")).toContain("WHAT_AI_DO_TOKEN");
+
+    const second = installForPlatform("pi", {
+      homeDir,
+      projectDir,
+      serverUrl: SERVER_URL,
+      authToken: "new-secret",
+      mcp: true,
+      transport: "http",
+      project: true,
+    });
+    expect(second.actions[1]).toMatchObject({ kind: "skip", path: configPath });
+  });
+
+  test("pi --mcp warns when the Pi MCP cache reports discoveryFailed for what-ai-do", () => {
+    const { homeDir, projectDir } = makeTempDirs();
+    const cachePath = join(homeDir, ".pi", "agent", "mcp-cache.json");
+    mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        version: 1,
+        servers: {
+          "what-ai-do": { discoveryFailed: true },
+          other: { discoveryFailed: false },
+        },
+      }),
+    );
+
+    const failed = installForPlatform("pi", {
+      homeDir,
+      projectDir,
+      serverUrl: SERVER_URL,
+      mcp: true,
+    });
+    expect(failed.notes.join("\n")).toContain("discoveryFailed: true");
+
+    writeFileSync(
+      cachePath,
+      JSON.stringify({
+        version: 1,
+        servers: { "what-ai-do": { discoveryFailed: false } },
+      }),
+    );
+    const healthy = installForPlatform("pi", {
+      homeDir,
+      projectDir,
+      serverUrl: SERVER_URL,
+      mcp: true,
+    });
+    expect(healthy.notes.join("\n")).not.toContain("discoveryFailed: true");
+  });
+
+  test("pi --mcp leaves invalid existing mcp.json untouched without throwing", () => {
+    const { homeDir, projectDir } = makeTempDirs();
+    const configPath = join(homeDir, ".pi", "agent", "mcp.json");
+    mkdirSync(join(homeDir, ".pi", "agent"), { recursive: true });
+    writeFileSync(configPath, "{ not valid json");
+
+    const result = installForPlatform("pi", {
+      homeDir,
+      projectDir,
+      serverUrl: SERVER_URL,
+      mcp: true,
+    });
+    expect(result.actions[1]).toMatchObject({ kind: "skip", path: configPath });
+    expect(result.actions[1].description).toContain("not valid JSON");
+    expect(readFileSync(configPath, "utf8")).toBe("{ not valid json");
+  });
 });
