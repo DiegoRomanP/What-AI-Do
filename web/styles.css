@@ -91,6 +91,18 @@ body {
   font-size: 15px;
 }
 
+.icon-svg {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 .brand-title {
   font-family: var(--font-sketch);
   font-size: 23px;
@@ -240,6 +252,10 @@ body {
 }
 
 .danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   height: 32px;
   padding: 0 12px;
   border-radius: 8px;
@@ -265,6 +281,25 @@ body {
 .icon-btn-danger:hover {
   background: #fee2e2;
   color: #b91c1c;
+}
+
+.danger-btn:disabled,
+.icon-btn-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.danger-btn:disabled:hover,
+.danger-btn:disabled:active {
+  background: transparent;
+  color: #b91c1c;
+  transform: none;
+}
+
+.icon-btn-danger:disabled:hover {
+  background: transparent;
+  color: var(--ink-muted);
 }
 
 /* Main workspace */
@@ -789,10 +824,17 @@ svg.brand-mark {
 
 .sessions-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 16px;
+}
+
+.sessions-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
 }
 
 .sessions-head h1 {
@@ -845,33 +887,55 @@ svg.brand-mark {
 }
 
 /* Per-row delete control sits outside the row link (invalid to nest a button
-   inside an <a>), revealed on hover/focus so the list stays calm. */
+   inside an <a>) in normal flow, revealed while the row is hovered or focused. */
 .session-list > li {
-  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+}
+
+.session-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.session-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 10px 0 0;
 }
 
 .session-delete {
-  position: absolute;
-  right: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  height: 26px;
-  min-width: 26px;
-  padding: 0 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   color: var(--ink-muted);
-  font-family: var(--font-ui);
-  font-size: 13px;
   cursor: pointer;
   opacity: 0;
   transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
-.session-row:hover + .session-delete,
+.session-list > li:hover .session-delete,
+.session-list > li:focus-within .session-delete,
 .session-delete:focus-visible {
   opacity: 1;
+}
+
+.session-list > li:hover .session-row {
+  background: #f8fafc;
+}
+
+@media (hover: none) {
+  .session-delete {
+    opacity: 0.55;
+  }
 }
 
 .session-delete:hover {
@@ -1028,7 +1092,11 @@ svg.brand-mark {
   .session-row {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 8px 12px;
-    padding: 14px 16px;
+    padding: 14px 12px 14px 16px;
+  }
+
+  .session-actions {
+    padding-right: 6px;
   }
 
   .session-main {
@@ -1044,8 +1112,164 @@ svg.brand-mark {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-skeleton {
+  .session-skeleton,
+  .toast,
+  .toast-leaving {
     animation: none;
+  }
+}
+
+dialog.confirm-dialog {
+  width: min(440px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--surface-solid);
+  color: var(--ink);
+  box-shadow: 0 24px 60px -20px rgba(15, 23, 42, 0.35), 0 2px 6px rgba(15, 23, 42, 0.08);
+  font-family: var(--font-ui);
+}
+
+dialog.confirm-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.32);
+  backdrop-filter: blur(2px);
+}
+
+.confirm-dialog-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px 20px;
+}
+
+.confirm-dialog-title {
+  margin: 0;
+  font-family: var(--font-sketch);
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.05;
+}
+
+.confirm-dialog-desc {
+  margin: 0;
+  color: #334155;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.confirm-dialog-detail {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #475569;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.confirm-dialog-error {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--red-line);
+  border-radius: 8px;
+  background: var(--red-bg);
+  color: var(--red-ink);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.confirm-dialog-error[hidden],
+.confirm-dialog-detail[hidden] {
+  display: none;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.confirm-cancel-btn {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.confirm-cancel-btn:hover {
+  background: #f1f5f9;
+}
+
+.confirm-cancel-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.toast-region {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.toast {
+  max-width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface-solid);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  word-break: break-word;
+  pointer-events: auto;
+  opacity: 1;
+  animation: toast-in 160ms ease;
+}
+
+.toast-error {
+  border-color: var(--red-line);
+  background: var(--red-bg);
+  color: var(--red-ink);
+}
+
+.toast-leaving {
+  opacity: 0;
+  animation: toast-out 160ms ease forwards;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateY(6px);
   }
 }
 
@@ -1104,7 +1328,8 @@ svg.brand-mark {
   background: #fbfcff;
 }
 
-.session-list > li.session-child .session-row:hover {
+.session-list > li.session-child .session-row:hover,
+.session-list > li.session-child:hover .session-row {
   background: #f1f5ff;
 }
 

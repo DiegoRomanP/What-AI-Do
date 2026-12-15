@@ -1,8 +1,14 @@
 import type { CompiledGraph, GraphNode, LayoutMode, TraceSession } from "../../src/graph/types";
 import { GraphCanvas } from "./canvas";
+import {
+  confirmDestructiveAction,
+  httpErrorMessage,
+  showToast,
+} from "./confirmDialog";
 import { InspectorDrawer } from "./inspector";
 
 const sessionSelect = document.getElementById("session-select") as HTMLSelectElement;
+const deleteSessionBtn = document.getElementById("delete-session-btn") as HTMLButtonElement | null;
 const layoutSelect = document.getElementById("layout-select") as HTMLSelectElement;
 const livePill = document.getElementById("live-pill") as HTMLElement;
 const liveLabel = document.getElementById("live-label") as HTMLElement;
@@ -76,6 +82,7 @@ function renderStats(graph: CompiledGraph | null): void {
 
 function renderSessionOptions(): void {
   sessionSelect.innerHTML = "";
+  if (deleteSessionBtn) deleteSessionBtn.disabled = !activeSessionId || sessions.length === 0;
   if (sessions.length === 0) {
     const opt = document.createElement("option");
     opt.value = "";
@@ -206,21 +213,164 @@ function connectGlobalStream(): void {
   globalEventSource = es;
 }
 
+async function deleteInteraction(sessionId: string, eventId: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(
+      `/api/sessions/${encodeURIComponent(sessionId)}/events/${encodeURIComponent(eventId)}`,
+      { method: "DELETE" },
+    );
+  } catch {
+    throw new Error("Couldn't reach the server to delete the interaction.");
+  }
+  if (!res.ok) {
+    throw new Error(await httpErrorMessage(res, "Deleting interaction"));
+  }
+}
+
+async function refreshAfterEventDeletion(
+  loc: { sessionId: string; eventId: string },
+  node: GraphNode,
+): Promise<void> {
+  const deletedIndex = node.eventIds.indexOf(loc.eventId);
+  const remaining = node.eventIds.filter((id) => id !== loc.eventId);
+  const nextEventId =
+    remaining.length > 0
+      ? remaining[Math.min(Math.max(deletedIndex, 0), remaining.length - 1)]
+      : null;
+
+  await fetchSessions();
+  await loadGraph(false);
+
+  if (nextEventId && activeSessionId && currentGraph) {
+    const nextNode =
+      currentGraph.nodes.find((n) => n.eventIds.includes(nextEventId)) ??
+      currentGraph.nodes.find((n) => n.id === node.id);
+    if (nextNode) {
+      selectedNodeId = nextNode.id;
+      canvas.setSelectedNode(nextNode.id);
+      await inspector.open(loc.sessionId, nextNode, nextEventId);
+      return;
+    }
+  }
+
+  selectedNodeId = null;
+  canvas.setSelectedNode(null);
+  inspector.close();
+}
+
 function deleteCurrentEvent(): void {
   const loc = inspector.getCurrentEventLocation();
-  if (!loc) return;
-  if (!window.confirm("Delete this logged interaction? This cannot be undone.")) return;
-  const url = `/api/sessions/${encodeURIComponent(loc.sessionId)}/events/${encodeURIComponent(loc.eventId)}`;
-  void fetch(url, { method: "DELETE" }).then((res) => {
-    if (!res.ok) return;
-    inspector.close();
-    scheduleRefresh();
+  const node = inspector.getCurrentNode();
+  if (!loc || !node) return;
+
+  const index = node.eventIds.indexOf(loc.eventId);
+  const position =
+    node.eventIds.length > 1 && index >= 0
+      ? `Event ${index + 1} of ${node.eventIds.length} · `
+      : "";
+  const detail = `${position}#${node.stepNumber} · ${node.type}`;
+
+  void confirmDestructiveAction({
+    title: "Delete this interaction?",
+    description:
+      "This removes the logged interaction from the trace. This cannot be undone.",
+    detail,
+    confirmLabel: "Delete interaction",
+    busyLabel: "Deleting…",
+    onConfirm: async () => {
+      await deleteInteraction(loc.sessionId, loc.eventId);
+      inspector.evictEvent(loc.sessionId, loc.eventId);
+      showToast("Interaction deleted.", "info");
+      await refreshAfterEventDeletion(loc, node);
+    },
+  });
+}
+
+async function deleteSessionRequest(sessionId: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+  } catch {
+    throw new Error("Couldn't reach the server to delete the session.");
+  }
+  if (!res.ok) {
+    throw new Error(await httpErrorMessage(res, "Deleting session"));
+  }
+}
+
+function countDescendantSessions(sessionId: string): number {
+  let count = 0;
+  const seen = new Set<string>([sessionId]);
+  const queue = [sessionId];
+  while (queue.length > 0) {
+    const parentId = queue.shift()!;
+    for (const candidate of sessions) {
+      if (candidate.parentSessionId === parentId && !seen.has(candidate.id)) {
+        seen.add(candidate.id);
+        count += 1;
+        queue.push(candidate.id);
+      }
+    }
+  }
+  return count;
+}
+
+function deleteActiveSession(): void {
+  if (!activeSessionId) return;
+  const sessionId = activeSessionId;
+  const session = sessions.find((s) => s.id === sessionId);
+  const title = session?.title || "Untitled session";
+  const children = countDescendantSessions(sessionId);
+  const description =
+    children > 0
+      ? `Delete "${title}", its ${children} child subagent ${children === 1 ? "session" : "sessions"}, and all interactions? This cannot be undone.`
+      : `Delete "${title}" and all interactions? This cannot be undone.`;
+  const detail = session
+    ? `${session.eventCount} ${session.eventCount === 1 ? "interaction" : "interactions"} · ${session.status}`
+    : undefined;
+
+  void confirmDestructiveAction({
+    title: "Delete active session?",
+    description,
+    detail,
+    confirmLabel: "Delete session",
+    busyLabel: "Deleting…",
+    onConfirm: async () => {
+      await deleteSessionRequest(sessionId);
+      showToast(`Deleted "${title}".`, "info");
+      activeSessionId = null;
+      selectedNodeId = null;
+      inspector.close();
+      const url = new URL(window.location.href);
+      url.searchParams.delete("session");
+      window.history.replaceState({}, "", url.toString());
+      await fetchSessions();
+      renderSessionOptions();
+      if (activeSessionId) {
+        const nextUrl = new URL(window.location.href);
+        nextUrl.searchParams.set("session", activeSessionId);
+        window.history.replaceState({}, "", nextUrl.toString());
+        connectSessionStream(activeSessionId);
+        await loadGraph(true);
+      } else {
+        if (sessionEventSource) {
+          sessionEventSource.close();
+          sessionEventSource = null;
+        }
+        currentGraph = null;
+        canvas.setGraph(null);
+        emptyState.classList.remove("hidden");
+        renderStats(null);
+      }
+    },
   });
 }
 
 // Toolbar event bindings
 sessionSelect.addEventListener("change", async () => {
   activeSessionId = sessionSelect.value || null;
+  if (deleteSessionBtn) deleteSessionBtn.disabled = !activeSessionId;
   selectNode(null);
   if (activeSessionId) {
     const url = new URL(window.location.href);
@@ -250,6 +400,7 @@ document.getElementById("zoom-out")?.addEventListener("click", () => canvas.zoom
 document.getElementById("zoom-fit")?.addEventListener("click", () => canvas.fitToView());
 
 document.getElementById("delete-event-btn")?.addEventListener("click", deleteCurrentEvent);
+deleteSessionBtn?.addEventListener("click", deleteActiveSession);
 
 document.getElementById("export-btn")?.addEventListener("click", () => {
   if (!activeSessionId) return;
@@ -258,6 +409,7 @@ document.getElementById("export-btn")?.addEventListener("click", () => {
 });
 
 window.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
   if (e.key === "Escape") selectNode(null);
   else if (e.key === "ArrowRight") stepSelection(1);

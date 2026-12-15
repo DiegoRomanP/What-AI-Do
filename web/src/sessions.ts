@@ -1,4 +1,10 @@
 import type { SessionStatus, TraceSession } from "../../src/graph/types";
+import {
+  confirmDestructiveAction,
+  httpErrorMessage,
+  showToast,
+  trashIconSvg,
+} from "./confirmDialog";
 
 const list = document.getElementById("session-list") as HTMLOListElement;
 const countEl = document.getElementById("session-count") as HTMLElement;
@@ -8,25 +14,80 @@ const livePill = document.getElementById("live-pill") as HTMLElement;
 const liveLabel = document.getElementById("live-label") as HTMLElement;
 const deleteAllBtn = document.getElementById("delete-all-btn") as HTMLButtonElement | null;
 
-const DELETE_ALL_CONFIRM_TEXT =
-  "Delete ALL stored sessions and their interactions? This cannot be undone.";
+async function deleteSessionRequest(id: string): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  } catch {
+    throw new Error("Couldn't reach the server to delete the session.");
+  }
+  if (!res.ok) {
+    throw new Error(await httpErrorMessage(res, "Deleting session"));
+  }
+}
 
-async function deleteSessionRequest(id: string): Promise<boolean> {
-  const res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
-  return res.ok;
+function countDescendantSessions(id: string): number {
+  let count = 0;
+  const seen = new Set<string>([id]);
+  const queue = [id];
+  while (queue.length > 0) {
+    const parentId = queue.shift()!;
+    for (const candidate of sessions) {
+      if (candidate.parentSessionId === parentId && !seen.has(candidate.id)) {
+        seen.add(candidate.id);
+        count += 1;
+        queue.push(candidate.id);
+      }
+    }
+  }
+  return count;
 }
 
 function deleteRowRequest(id: string, title: string): void {
-  if (!window.confirm(`Delete "${title}" and all its interactions? This cannot be undone.`)) {
-    return;
+  const children = countDescendantSessions(id);
+  const description =
+    children > 0
+      ? `Delete "${title}", its ${children} child subagent ${children === 1 ? "session" : "sessions"}, and all interactions? This cannot be undone.`
+      : `Delete "${title}" and all interactions? This cannot be undone.`;
+  void confirmDestructiveAction({
+    title: "Delete session?",
+    description,
+    confirmLabel: "Delete session",
+    busyLabel: "Deleting…",
+    onConfirm: async () => {
+      await deleteSessionRequest(id);
+      showToast(`Deleted "${title}".`, "info");
+      await load();
+    },
+  });
+}
+
+async function deleteAllSessionsRequest(): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetch("/api/sessions?confirm=all", { method: "DELETE" });
+  } catch {
+    throw new Error("Couldn't reach the server to delete sessions.");
   }
-  void deleteSessionRequest(id).then(() => load());
+  if (!res.ok) {
+    throw new Error(await httpErrorMessage(res, "Deleting all sessions"));
+  }
 }
 
 function deleteEverything(): void {
-  if (!window.confirm(DELETE_ALL_CONFIRM_TEXT)) return;
-  const res = fetch("/api/sessions?confirm=all", { method: "DELETE" });
-  void res.then(() => load());
+  if (sessions.length === 0) return;
+  const total = sessions.length;
+  void confirmDestructiveAction({
+    title: "Delete all sessions?",
+    description: `Delete all ${total} ${total === 1 ? "session" : "sessions"} and every stored interaction? This cannot be undone.`,
+    confirmLabel: "Delete all",
+    busyLabel: "Deleting…",
+    onConfirm: async () => {
+      await deleteAllSessionsRequest();
+      showToast(`Deleted ${total} ${total === 1 ? "session" : "sessions"}.`, "info");
+      await load();
+    },
+  });
 }
 
 deleteAllBtn?.addEventListener("click", deleteEverything);
@@ -62,6 +123,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 
 function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   const isChild = Boolean(s.parentSessionId);
+  const sessionTitle = s.title || "Untitled session";
   const li = document.createElement("li");
   if (isChild) {
     li.classList.add("session-child");
@@ -78,9 +140,9 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   if (isChild) {
     const arrow = el("span", "session-child-arrow", "↳ ");
     arrow.setAttribute("aria-hidden", "true");
-    title.append(arrow, s.title || "Untitled session");
+    title.append(arrow, sessionTitle);
   } else {
-    title.textContent = s.title || "Untitled session";
+    title.textContent = sessionTitle;
   }
   main.append(title);
   const meta = el("span", "session-meta");
@@ -113,14 +175,18 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   const deleteBtn = document.createElement("button");
   deleteBtn.type = "button";
   deleteBtn.className = "session-delete";
-  deleteBtn.textContent = "🗑";
-  deleteBtn.title = `Delete "${s.title || "Untitled session"}" and all its interactions`;
+  deleteBtn.innerHTML = trashIconSvg();
+  deleteBtn.title = `Delete "${sessionTitle}" and all its interactions`;
+  deleteBtn.setAttribute("aria-label", `Delete "${sessionTitle}"`);
   deleteBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
-    deleteRowRequest(s.id, s.title || "Untitled session");
+    deleteRowRequest(s.id, sessionTitle);
   });
 
-  li.append(link, deleteBtn);
+  const actions = el("span", "session-actions");
+  actions.append(deleteBtn);
+
+  li.append(link, actions);
   return li;
 }
 
@@ -163,6 +229,7 @@ function render(): void {
     ...orderHierarchical(sessions).map(({ session, depth }) => renderRow(session, depth)),
   );
   emptyEl.classList.toggle("hidden", sessions.length > 0);
+  if (deleteAllBtn) deleteAllBtn.disabled = sessions.length === 0;
   const live = sessions.filter((s) => s.status === "active").length;
   countEl.textContent =
     sessions.length === 0

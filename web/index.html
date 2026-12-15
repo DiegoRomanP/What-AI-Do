@@ -16,7 +16,10 @@
     <div id="app" class="app-shell">
       <header class="toolbar" role="banner">
         <div class="toolbar-group brand-group">
-          <span class="brand-mark" aria-hidden="true">✎</span>
+          <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M5 19l1.2-4.4L15.8 5a1.8 1.8 0 0 1 2.6 0l.6.6a1.8 1.8 0 0 1 0 2.6l-9.6 9.6L5 19z" />
+            <path d="M14 7l3 3" />
+          </svg>
           <span class="brand-title">what-ai-do</span>
           <span id="live-pill" class="live-pill" title="SSE connection status">
             <span class="live-dot"></span>
@@ -28,6 +31,22 @@
         <div class="toolbar-group session-group">
           <label class="sr-only" for="session-select">Session</label>
           <select id="session-select" class="select-control" aria-label="Select trace session"></select>
+          <button
+            id="delete-session-btn"
+            class="icon-btn icon-btn-danger"
+            type="button"
+            title="Delete active session"
+            aria-label="Delete active session"
+            disabled
+          >
+            <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M4 7h16" />
+              <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+              <path d="M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12" />
+              <path d="M10 11v5" />
+              <path d="M14 11v5" />
+            </svg>
+          </button>
         </div>
 
         <div class="toolbar-group filter-group" id="filter-chips" role="group" aria-label="Filter node types">
@@ -83,7 +102,21 @@
               <p id="inspector-meta" class="inspector-meta"></p>
             </div>
             <div class="inspector-nav">
-              <button id="delete-event-btn" class="icon-btn icon-btn-danger" type="button" title="Delete this interaction">🗑</button>
+              <button
+                id="delete-event-btn"
+                class="icon-btn icon-btn-danger"
+                type="button"
+                title="Delete this interaction"
+                aria-label="Delete this interaction"
+              >
+                <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                  <path d="M4 7h16" />
+                  <path d="M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                  <path d="M6 7l1 12a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-12" />
+                  <path d="M10 11v5" />
+                  <path d="M14 11v5" />
+                </svg>
+              </button>
               <button id="prev-node-btn" class="icon-btn" type="button" title="Previous step (←)">←</button>
               <button id="next-node-btn" class="icon-btn" type="button" title="Next step (→)">→</button>
               <button id="close-inspector-btn" class="icon-btn" type="button" title="Close (Esc)">✕</button>
