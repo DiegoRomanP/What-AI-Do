@@ -1,16 +1,51 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { SubagentPayload } from "../src/graph/types";
 
-export function readAuthToken(explicit?: string): string | undefined {
+function findRootForToken(cwd: string): string {
+  let current = resolve(cwd);
+  while (true) {
+    if (existsSync(join(current, ".git"))) {
+      return current;
+    }
+    const parent = dirname(current);
+    if (parent === current) {
+      return resolve(cwd);
+    }
+    current = parent;
+  }
+}
+
+export function readAuthToken(explicit?: string, projectDir?: string): string | undefined {
   const fromArg = explicit?.trim();
   if (fromArg) return fromArg;
   const fromEnv = process.env.WHAT_AI_DO_TOKEN?.trim();
   if (fromEnv) return fromEnv;
   const configuredHome = process.env.WHAT_AI_DO_HOME?.trim();
-  const baseDir = configuredHome ? resolve(configuredHome) : join(homedir(), ".what-ai-do");
-  const tokenPath = join(baseDir, "token");
+  if (configuredHome) {
+    const tokenPath = join(resolve(configuredHome), "token");
+    try {
+      if (existsSync(tokenPath)) {
+        const token = readFileSync(tokenPath, "utf8").trim();
+        if (token) return token;
+      }
+    } catch {
+    }
+  }
+  const candidateRoot = findRootForToken(projectDir ?? process.cwd());
+  const projectData = join(candidateRoot, ".what-ai-do");
+  if (existsSync(join(projectData, "config.json")) || existsSync(join(projectData, "traces.db"))) {
+    const projectTokenPath = join(projectData, "token");
+    try {
+      if (existsSync(projectTokenPath)) {
+        const token = readFileSync(projectTokenPath, "utf8").trim();
+        if (token) return token;
+      }
+    } catch {
+    }
+  }
+  const tokenPath = join(homedir(), ".what-ai-do", "token");
   try {
     if (!existsSync(tokenPath)) return undefined;
     const token = readFileSync(tokenPath, "utf8").trim();
