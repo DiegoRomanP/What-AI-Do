@@ -1,0 +1,36 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-07-09/server.schema.json",
+  "name": "io.github.mcp-what-ai-do/mcp-what-ai-do",
+  "description": "Local-first MCP server and Excalidraw-style graph visualizer for AI agent traces and evidence-backed project improvement proposals.",
+  "repository": {
+    "url": "https://github.com/diego/mcp-what-ai-do",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registry_type": "npm",
+      "identifier": "mcp-what-ai-do",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "package_arguments": [
+        {
+          "type": "positional",
+          "value": "--stdio"
+        }
+      ],
+      "environment_variables": [
+        {
+          "name": "WHAT_AI_DO_HOME",
+          "description": "Optional directory for the central SQLite trace database and token file (defaults to ~/.what-ai-do)."
+        },
+        {
+          "name": "WHAT_AI_DO_PORT",
+          "description": "Optional local port for the web viewer and ingest HTTP server (defaults to 4317)."
+        }
+      ]
+    }
+  ]
+}

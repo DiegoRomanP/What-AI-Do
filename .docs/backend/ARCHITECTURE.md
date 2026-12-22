@@ -61,13 +61,18 @@ delete UX, and WAD hardening work.
 6. Reports `ok` / `warn` / `fail` per check with actionable guidance; exit code is
    non-zero only when a check fails.
 
-## MCP tools (15 total)
+## MCP tools (19 total)
 
 Capture/session tools: `start_session`, `log_thought`, `log_explore`, `log_file_read`,
-`log_file_edit`, `log_tool_call`, `log_command`, `end_session`, `get_session_graph`.
+`log_file_edit`, `log_tool_call`, `log_command`, `end_session`, `get_session_graph` (strictly read-only).
 
 Deletion tools (trace DB only): `delete_event`, `delete_session`,
 `delete_all_sessions` (requires `confirm: true`).
+
+Improvement loop tools (see `IMPROVEMENT_LOOP.md`): `prepare_improvement`,
+`save_proposal`, `list_proposals`, `update_proposal` (agent transitions only).
+
+Provider architecture is documented in `PROVIDERS.md`; the viewer panel in `../frontend/IMPROVE_PANEL.md`.
 
 Read-only WAD analysis tools:
 

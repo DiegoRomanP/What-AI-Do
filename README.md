@@ -1,19 +1,50 @@
 # mcp-what-ai-do
 
-A Bun + TypeScript MCP server and strictly passive agent-trace observer that turns every AI coding session—thoughts, explored folders, file reads, git-style red/green diffs, tool calls, and shell commands—into a live, clickable **Excalidraw-style interactive graph** with one-click real `.excalidraw` export.
+A Bun + TypeScript MCP server and strictly passive agent-trace observer that turns every AI coding session—thoughts, explored folders, file reads, git-style red/green diffs, tool calls, and shell commands—into a live, clickable **Excalidraw-style interactive graph** with one-click real `.excalidraw` export and an **evidence-backed project improvement loop**.
 
-Works with **Pi**, **Claude Code**, **Codex CLI**, and any standard MCP client (`stdio` or Streamable HTTP `/mcp`).
+Works with **Claude Code**, **Codex CLI**, **Antigravity**, **Pi**, **OpenCode**, and any standard MCP client (`stdio` or Streamable HTTP `/mcp`).
+
+## Local Data & Central Store
+
+Traces and improvement proposals are stored centrally in `~/.what-ai-do/traces.db` (override with `WHAT_AI_DO_HOME` or `--db <path>`), always filtered by `workspaceRoot` so projects never mix. Legacy per-project `.what-ai-do/traces.db` files are neither migrated nor deleted; open them explicitly with `--db <path>`.
 
 ## Security & Passive Guarantee
 
-`mcp-what-ai-do` is strictly read-only and observational:
+`mcp-what-ai-do` is strictly passive and observational:
 
-- **Zero workspace-mutating MCP tools:** All 15 MCP tools only record or read trace metadata, return minimal fixed acknowledgements, or delete stored trace rows from `.what-ai-do/traces.db`. None edits user files, injects context into an agent, or touches the workspace. The three analysis tools (`list_sessions`, `get_session_events`, `analyze_session_process`) are strictly read-only.
+- **Zero workspace-mutating MCP tools:** All 19 MCP tools only record or read trace metadata, manage improvement proposals in SQLite, or delete stored trace rows. None edits user files, injects context into an agent, or touches the workspace. Approval/rejection of proposals is human-only (viewer or CLI).
 - **Zero agent interference:**
   - `adapters/pi-bridge.ts` listens only to passive Pi lifecycle events (`session_start`, `turn_start`, `message_end`, `tool_execution_start`, `tool_execution_end`, `session_shutdown`), always returns `undefined`, and pushes traces asynchronously via a non-blocking queue.
-  - `adapters/hook-cli.ts` (for Claude Code / Codex hooks) prints empty stdout and always exits `0` so it can never block, rewrite, or inject context into an agent.
+  - `adapters/hook-cli.ts` (Claude Code, Codex, Antigravity hooks) never blocks the agent, even when the server is down. Antigravity hooks return `{}` on stdout.
 - **2-layer secret redaction:** Sensitive paths (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*secret*`, `*credentials*`) are never captured; secret-looking tokens (`sk-...`, `ghp_...`, `AKIA...`, `Bearer ...`, private keys) inside normal diffs/args are replaced with `[REDACTED]`. Binary files and files > 512 KB are skipped.
+- **No tokens in third-party configs:** Adapters read `WHAT_AI_DO_TOKEN` or `~/.what-ai-do/token` (`0600`).
 - **Authenticated tunnels:** `bun run tunnel` auto-generates a Bearer token protecting `/mcp`, `/api/*`, SSE streams, and the web viewer (`/?token=...` sets an `HttpOnly; SameSite=Lax` cookie).
+
+## Setup by Provider
+
+Install globally with Bun, then run one idempotent command:
+
+```bash
+bun add -g mcp-what-ai-do
+mcp-what-ai-do setup --provider <claude|codex|antigravity|pi|opencode|all> --scope <user|project> [--dry-run] [--remove]
+```
+
+| Provider | MCP Config | Capture | Skill Path | Limits |
+|---|---|---|---|---|
+| Claude Code | `.mcp.json` / `~/.claude.json` | `settings.json` hooks (`PostToolUseFailure`, `UserPromptSubmit`, `duration_ms`) | `.claude/skills` | Duplicate hooks detected by `doctor` |
+| Codex CLI | `.codex/config.toml` | `hooks.json` + multi-file `apply_patch` parser | `.agents/skills` | Approve hooks in `/hooks` |
+| Antigravity | `mcp_config.json` | `hooks.json` (camelCase payload, `{}` response) | `.agents/skills` | Trust test folder on first run |
+| Pi | `mergePiMcpConfig` | `adapters/pi-bridge.ts` extension | `.agents/skills` | Foreground subagents summarized |
+| OpenCode | `opencode.json(c)` | `plugins/` dual V2 `setup()` / V1 `server()` | `.agents/skills` | Unparseable JSONC emits manual snippet |
+| Generic MCP | Printed JSON snippet | `log_*` MCP tools | — | No native lifecycle hooks |
+
+## Improvement Loop
+
+1. Open the viewer's **Improve** panel (or call `prepare_improvement` from any MCP agent).
+2. The brief is scoped strictly to `workspaceRoot`, capped at **10 KB**, redacted, and marked as untrusted data.
+3. Your agent inspects the implicated source files, calls `save_proposal` with real `eventIds`, and waits.
+4. Approve or reject in the viewer or via `mcp-what-ai-do proposals approve|reject --id <id>`.
+5. After implementation, the agent calls `update_proposal` (`applied`, then `verified` after new sessions run to record metric deltas).
 
 ## Quick Start
 

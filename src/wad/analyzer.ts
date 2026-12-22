@@ -990,7 +990,7 @@ function hookSpec(
 }
 
 function verificationCheckFor(platform: WadPlatform, metricKeys: string[]): string {
-  return `bun run src/cli.ts wad evaluate --project . --platform ${platform} --json debe quedar en PASS y analyze_session_process debe mostrar mejora en: ${metricKeys.join(", ")}.`;
+  return `mcp-what-ai-do wad evaluate --project . --platform ${platform} --json debe quedar en PASS y prepare_improvement debe mostrar mejora en: ${metricKeys.join(", ")}.`;
 }
 
 const PROPOSAL_TEMPLATES: ProposalTemplate[] = [

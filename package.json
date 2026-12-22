@@ -2,7 +2,39 @@
   "name": "mcp-what-ai-do",
   "version": "0.1.0",
   "description": "MCP server and interactive Excalidraw-style graph visualizer for AI agent traces, tool calls, and Git-style diffs",
+  "license": "MIT",
   "type": "module",
+  "mcpName": "io.github.mcp-what-ai-do/mcp-what-ai-do",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/diego/mcp-what-ai-do.git"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "agent-traces",
+    "observability",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "opencode",
+    "pi",
+    "excalidraw"
+  ],
+  "engines": {
+    "bun": ">=1.2.0"
+  },
+  "files": [
+    "src",
+    "adapters",
+    "dist/web",
+    "skills",
+    "commands",
+    "scripts",
+    "LICENSE",
+    "README.md",
+    "server.json"
+  ],
   "bin": {
     "mcp-what-ai-do": "./src/cli.ts"
   },
@@ -11,6 +43,7 @@
     "start": "bun run build:web && bun run src/cli.ts serve",
     "stdio": "bun run src/cli.ts --stdio",
     "build:web": "bun run scripts/build-web.ts",
+    "prepack": "bun run build:web",
     "tunnel": "bun run scripts/tunnel.ts",
     "sandbox": "bun run scripts/sandbox-init.ts",
     "sandbox:init": "bun run scripts/sandbox-init.ts",
