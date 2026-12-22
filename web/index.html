@@ -74,6 +74,15 @@
             <button id="zoom-fit" class="icon-btn" type="button" title="Fit to screen (F)">Fit</button>
           </div>
 
+          <button
+            id="improve-btn"
+            class="secondary-btn"
+            type="button"
+            aria-expanded="false"
+            aria-controls="improve-panel"
+          >
+            Improve
+          </button>
           <button id="export-btn" class="primary-btn" type="button">Export .excalidraw</button>
         </div>
       </header>
@@ -125,6 +134,14 @@
           <div id="inspector-tabs" class="inspector-tabs hidden"></div>
           <div id="inspector-body" class="inspector-body"></div>
         </aside>
+
+        <aside
+          id="improve-panel"
+          class="improve-panel hidden"
+          role="dialog"
+          aria-modal="false"
+          aria-labelledby="improve-title"
+        ></aside>
       </main>
     </div>
 

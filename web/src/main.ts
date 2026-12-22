@@ -5,6 +5,7 @@ import {
   httpErrorMessage,
   showToast,
 } from "./confirmDialog";
+import { ImproveDrawer } from "./improve";
 import { InspectorDrawer } from "./inspector";
 
 const sessionSelect = document.getElementById("session-select") as HTMLSelectElement;
@@ -18,6 +19,8 @@ const emptyState = document.getElementById("empty-state") as HTMLElement;
 const statsBar = document.getElementById("stats-bar") as HTMLElement;
 const zoomLabel = document.getElementById("zoom-label") as HTMLElement;
 const inspectorEl = document.getElementById("inspector") as HTMLElement;
+const improvePanelEl = document.getElementById("improve-panel") as HTMLElement | null;
+const improveBtn = document.getElementById("improve-btn") as HTMLButtonElement | null;
 
 let sessions: TraceSession[] = [];
 let activeSessionId: string | null = null;
@@ -40,10 +43,28 @@ const canvas = new GraphCanvas(canvasStage, graphSvg, zoomLabel, (node) => {
   selectNode(node);
 });
 
+const improveDrawer = improvePanelEl
+  ? new ImproveDrawer(improvePanelEl, {
+      getContext: () => ({
+        sessionId: activeSessionId,
+        workspaceRoot:
+          sessions.find((s) => s.id === activeSessionId)?.workspaceRoot ?? "",
+      }),
+      onHighlightEvents: (eventIds) => canvas.focusEventIds(eventIds),
+      onClearHighlights: () => canvas.clearHighlights(),
+      onClose: () => {
+        improveBtn?.setAttribute("aria-expanded", "false");
+      },
+    })
+  : null;
+
 function selectNode(node: GraphNode | null): void {
   selectedNodeId = node?.id ?? null;
   canvas.setSelectedNode(selectedNodeId);
   if (node && activeSessionId) {
+    if (improveDrawer?.opened) {
+      improveDrawer.close();
+    }
     void inspector.open(activeSessionId, node);
   } else {
     inspector.close();
@@ -393,6 +414,7 @@ sessionSelect.addEventListener("change", async () => {
   activeSessionId = sessionSelect.value || null;
   if (deleteSessionBtn) deleteSessionBtn.disabled = !activeSessionId;
   selectNode(null);
+  improveDrawer?.onContextChanged();
   if (activeSessionId) {
     const url = new URL(window.location.href);
     url.searchParams.set("session", activeSessionId);
@@ -423,6 +445,15 @@ document.getElementById("zoom-fit")?.addEventListener("click", () => canvas.fitT
 document.getElementById("delete-event-btn")?.addEventListener("click", deleteCurrentEvent);
 deleteSessionBtn?.addEventListener("click", deleteActiveSession);
 
+improveBtn?.addEventListener("click", () => {
+  if (!improveDrawer) return;
+  if (!improveDrawer.opened) {
+    selectNode(null);
+  }
+  improveDrawer.toggle(improveBtn);
+  improveBtn.setAttribute("aria-expanded", String(improveDrawer.opened));
+});
+
 document.getElementById("export-btn")?.addEventListener("click", () => {
   if (!activeSessionId) return;
   const url = `/api/sessions/${encodeURIComponent(activeSessionId)}/export.excalidraw?layout=${currentLayout}`;
@@ -432,9 +463,14 @@ document.getElementById("export-btn")?.addEventListener("click", () => {
 window.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]")) return;
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-  if (e.key === "Escape") selectNode(null);
-  else if (e.key === "ArrowRight") stepSelection(1);
-  else if (e.key === "ArrowLeft") stepSelection(-1);
+  if (e.key === "Escape") {
+    if (improveDrawer?.opened) {
+      improveDrawer.close();
+    } else {
+      selectNode(null);
+    }
+  } else if (e.key === "ArrowRight" && !improveDrawer?.opened) stepSelection(1);
+  else if (e.key === "ArrowLeft" && !improveDrawer?.opened) stepSelection(-1);
   else if (e.key.toLowerCase() === "f") canvas.fitToView();
 });
 

@@ -191,6 +191,7 @@ export class GraphCanvas {
 
   private graph: CompiledGraph | null = null;
   private selectedNodeId: string | null = null;
+  private highlightedNodeIds = new Set<string>();
   private activeFilter: string = "all";
   private collapsedBranches = new Set<string>();
   private graphSessionId: string | null = null;
@@ -308,10 +309,72 @@ export class GraphCanvas {
     this.render();
   }
 
+  setHighlightedEventIds(eventIds: string[]): GraphNode[] {
+    this.highlightedNodeIds.clear();
+    if (!this.graph || eventIds.length === 0) {
+      this.render();
+      return [];
+    }
+    const targetIds = new Set(eventIds);
+    const matched: GraphNode[] = [];
+    for (const node of this.graph.nodes) {
+      if (node.eventIds.some((id) => targetIds.has(id))) {
+        this.highlightedNodeIds.add(node.id);
+        matched.push(node);
+        if (node.branchId && this.collapsedBranches.has(node.branchId)) {
+          this.collapsedBranches.delete(node.branchId);
+        }
+      }
+    }
+    this.render();
+    return matched;
+  }
+
+  frameNodes(nodes: GraphNode[]): void {
+    if (nodes.length === 0) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const node of nodes) {
+      minX = Math.min(minX, node.x);
+      minY = Math.min(minY, node.y);
+      maxX = Math.max(maxX, node.x + node.width);
+      maxY = Math.max(maxY, node.y + node.height);
+    }
+    const rect = this.stage.getBoundingClientRect();
+    const pad = 64;
+    const availW = Math.max(200, rect.width - pad * 2);
+    const availH = Math.max(200, rect.height - pad * 2);
+    const bw = Math.max(220, maxX - minX);
+    const bh = Math.max(140, maxY - minY);
+    this.scale = Math.max(0.35, Math.min(1.25, Math.min(availW / bw, availH / bh)));
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    this.tx = Math.round(rect.width / 2 - cx * this.scale);
+    this.ty = Math.round(rect.height / 2 - cy * this.scale);
+    this.applyTransform();
+  }
+
+  focusEventIds(eventIds: string[]): GraphNode[] {
+    const matched = this.setHighlightedEventIds(eventIds);
+    if (matched.length > 0) {
+      this.frameNodes(matched);
+    }
+    return matched;
+  }
+
+  clearHighlights(): void {
+    if (this.highlightedNodeIds.size === 0) return;
+    this.highlightedNodeIds.clear();
+    this.render();
+  }
+
   setGraph(graph: CompiledGraph | null, autoFit = false): void {
     const nextSessionId = graph?.session.id ?? null;
     if (nextSessionId !== this.graphSessionId) {
       this.collapsedBranches.clear();
+      this.highlightedNodeIds.clear();
       this.graphSessionId = nextSessionId;
     }
     this.graph = graph;
@@ -500,7 +563,11 @@ export class GraphCanvas {
       if (!from || !to) continue;
       if (hiddenNodeIds.has(from.id) || hiddenNodeIds.has(to.id)) continue;
 
-      const dimmed = !this.matchesFilter(from) || !this.matchesFilter(to);
+      const hasHighlights = this.highlightedNodeIds.size > 0;
+      const highlightDimmed =
+        hasHighlights &&
+        (!this.highlightedNodeIds.has(from.id) || !this.highlightedNodeIds.has(to.id));
+      const dimmed = !this.matchesFilter(from) || !this.matchesFilter(to) || highlightDimmed;
       const stroke =
         edge.kind === "reference"
           ? "#16a34a"
@@ -531,6 +598,12 @@ export class GraphCanvas {
       if (hiddenNodeIds.has(node.id)) continue;
 
       const isSelected = node.id === this.selectedNodeId;
+      const isHighlighted = this.highlightedNodeIds.has(node.id);
+      const highlightDimmed =
+        this.highlightedNodeIds.size > 0 &&
+        !isHighlighted &&
+        node.type !== "session_start" &&
+        node.type !== "session_end";
       const dimmed = !this.matchesFilter(node);
       const baseColors =
         node.type === "subagent" ? subagentPalette(node.agentName) : NODE_COLORS[node.type];
@@ -538,9 +611,11 @@ export class GraphCanvas {
         node.status === "error"
           ? { stroke: "#dc2626", fill: "#fee2e2", accent: "#991b1b" }
           : baseColors;
+      const nodeStroke = isSelected ? "#2563eb" : isHighlighted ? "#d97706" : colors.stroke;
+      const nodeStrokeWidth = isSelected || isHighlighted ? 3 : 2;
 
       const group = createSvgEl("g", {
-        class: `graph-node${isSelected ? " selected" : ""}${dimmed ? " dimmed" : ""}`,
+        class: `graph-node${isSelected ? " selected" : ""}${isHighlighted ? " highlighted" : ""}${dimmed ? " dimmed" : ""}${highlightDimmed ? " highlight-dimmed" : ""}`,
         "data-node-id": node.id,
         role: "button",
         tabindex: "0",
@@ -557,11 +632,11 @@ export class GraphCanvas {
             node.width,
             node.height,
             {
-              stroke: isSelected ? "#2563eb" : colors.stroke,
+              stroke: nodeStroke,
               fill: colors.fill,
               fillStyle: "hachure",
               hachureGap: 7,
-              strokeWidth: isSelected ? 2.8 : 2,
+              strokeWidth: nodeStrokeWidth,
               roughness: 1.15,
               seed: node.seed,
             },
@@ -570,12 +645,12 @@ export class GraphCanvas {
       } else {
         hitGroup.appendChild(
           rc.rectangle(node.x, node.y, node.width, node.height, {
-            stroke: isSelected ? "#2563eb" : colors.stroke,
+            stroke: nodeStroke,
             fill: colors.fill,
             fillStyle: "hachure",
             hachureGap: 8,
             fillWeight: 1.1,
-            strokeWidth: isSelected ? 2.8 : 2,
+            strokeWidth: nodeStrokeWidth,
             strokeLineDash: node.type === "thought" ? [6, 4] : undefined,
             roughness: 1.2,
             seed: node.seed,
