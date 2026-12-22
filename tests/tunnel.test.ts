@@ -44,6 +44,23 @@ describe("tunnel token and Pi config helpers", () => {
     expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
   });
 
+  test("defaults token persistence to WHAT_AI_DO_HOME/token when cwd is omitted", () => {
+    const home = makeTempDir();
+    const prevHome = process.env.WHAT_AI_DO_HOME;
+    process.env.WHAT_AI_DO_HOME = home;
+    try {
+      const resolved = resolveTunnelToken({
+        persistToken: true,
+        generate: () => "central-token",
+      });
+      expect(resolved.tokenFile).toBe(join(home, "token"));
+      expect(readFileSync(join(home, "token"), "utf8").trim()).toBe("central-token");
+    } finally {
+      if (prevHome === undefined) delete process.env.WHAT_AI_DO_HOME;
+      else process.env.WHAT_AI_DO_HOME = prevHome;
+    }
+  });
+
   test("resolves WHAT_AI_DO_TOKEN and ephemeral tokens without touching disk", () => {
     const cwd = makeTempDir();
     const fromEnv = resolveTunnelToken({

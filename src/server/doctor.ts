@@ -579,6 +579,28 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     });
   }
 
+  if (health.reachable && health.authRequired) {
+    const centralTokenPath = join(
+      process.env.WHAT_AI_DO_HOME?.trim() ? resolve(process.env.WHAT_AI_DO_HOME.trim()) : join(homeDir, ".what-ai-do"),
+      "token",
+    );
+    const hasHookToken = Boolean(token || existsSync(centralTokenPath));
+    checks.push(
+      hasHookToken
+        ? {
+            id: "hook-token",
+            status: "ok",
+            message: `Hook auth token available (${token ? "env/flag" : centralTokenPath})`,
+          }
+        : {
+            id: "hook-token",
+            status: "fail",
+            message: `Server requires Bearer auth but no token found at ${centralTokenPath} or WHAT_AI_DO_TOKEN (hooks will get HTTP 401)`,
+            guidance: "Restart the tunnel with `--persist-token` so the token is written to ~/.what-ai-do/token.",
+          },
+    );
+  }
+
   const stdioProbe = await probeStdioMcp(Math.max(timeoutMs, 15_000));
   if (stdioProbe.ok) {
     checks.push({

@@ -63,11 +63,11 @@ describe("F1 provider normalizers contract", () => {
     });
   }
 
-  test("Stop does not emit session_end for claude, codex, or antigravity", () => {
-    expect(normalizeClaudeHook({ hook_event_name: "Stop", session_id: "s1", cwd: "/tmp" })).toBeNull();
-    expect(normalizeCodexHook({ hook_event_name: "Stop", session_id: "s1", cwd: "/tmp" })).toBeNull();
-    expect(normalizeAntigravityHook({ hookEvent: "stop", sessionId: "s1", cwd: "/tmp" })).toBeNull();
-    expect(normalizeAntigravityHook({ hookEvent: "Stop", sessionId: "s1", cwd: "/tmp" })).toBeNull();
+  test("Stop emits turn_stop instead of session_end for claude, codex, and antigravity", () => {
+    expect(normalizeClaudeHook({ hook_event_name: "Stop", session_id: "s1", cwd: "/tmp" })?.phase).toBe("turn_stop");
+    expect(normalizeCodexHook({ hook_event_name: "Stop", session_id: "s1", cwd: "/tmp" })?.phase).toBe("turn_stop");
+    expect(normalizeAntigravityHook({ hookEvent: "stop", sessionId: "s1", cwd: "/tmp" })?.phase).toBe("turn_stop");
+    expect(normalizeAntigravityHook({ hookEvent: "Stop", sessionId: "s1", cwd: "/tmp" })?.phase).toBe("turn_stop");
 
     expect(
       normalizeClaudeHook({ hook_event_name: "SessionEnd", session_id: "s1", cwd: "/tmp" })?.phase,

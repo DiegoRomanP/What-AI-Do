@@ -1,0 +1,70 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run /home/diego/Documentos/portafolio/mcp-what-ai-do/adapters/hook-cli.ts --provider antigravity"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run /home/diego/Documentos/portafolio/mcp-what-ai-do/adapters/hook-cli.ts --provider antigravity"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run /home/diego/Documentos/portafolio/mcp-what-ai-do/adapters/hook-cli.ts --provider antigravity"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run /home/diego/Documentos/portafolio/mcp-what-ai-do/adapters/hook-cli.ts --provider antigravity"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run /home/diego/Documentos/portafolio/mcp-what-ai-do/adapters/hook-cli.ts --provider antigravity"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run /home/diego/Documentos/portafolio/mcp-what-ai-do/adapters/hook-cli.ts --provider antigravity"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -10,7 +10,7 @@ import {
 import { dirname, resolve } from "node:path";
 import { WorkspaceWatcher } from "../src/capture/watcher";
 import { startHttpServer } from "../src/server/http";
-import { defaultDbPath } from "../src/paths";
+import { defaultDbPath, tokenFilePath } from "../src/paths";
 import { TraceBus } from "../src/store/bus";
 import { TraceStore } from "../src/store/sqlite";
 
@@ -84,8 +84,7 @@ function persistToken(tokenFile: string, token: string): void {
 }
 
 export function resolveTunnelToken(opts: TunnelTokenOptions = {}): ResolvedTunnelToken {
-  const tokenFile =
-    opts.tokenFile ?? resolve(opts.cwd ?? process.cwd(), ".what-ai-do", "token");
+  const tokenFile = opts.tokenFile ?? (opts.cwd ? resolve(opts.cwd, ".what-ai-do", "token") : tokenFilePath());
   const generate = opts.generate ?? (() => randomBytes(24).toString("hex"));
   const persist = opts.persistToken === true;
 
@@ -141,6 +140,7 @@ function printBanner(
   console.log(`  MCP Endpoint  : ${publicUrl}/mcp`);
   console.log(`  Bearer Token  : ${resolvedToken.token}`);
   console.log(`  Local Viewer  : ${localUrl}/?token=${resolvedToken.token}`);
+  console.log("  Note          : Cloudflare Quick Tunnels do not support SSE; use Local Viewer for live updates.");
   console.log("--------------------------------------------------------------");
   console.log("  Run Pi with passive live capture:");
   console.log(
