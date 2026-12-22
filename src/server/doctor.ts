@@ -4,6 +4,10 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { Database } from "bun:sqlite";
+import { packageRoot } from "../paths";
+import { inspectProvider, resolveBunPath } from "../install";
+import type { InstallContext, ProviderId, ProviderStatus } from "../providers/types";
 
 export type DoctorStatus = "ok" | "warn" | "fail";
 
@@ -20,8 +24,15 @@ export interface DoctorOptions {
   token?: string;
   projectDir?: string;
   homeDir?: string;
+  dbPath?: string;
   json?: boolean;
   timeoutMs?: number;
+}
+
+export interface LegacyDbNotice {
+  path: string;
+  exists: boolean;
+  message?: string;
 }
 
 export interface DoctorReport {
@@ -31,6 +42,8 @@ export interface DoctorReport {
   homeDir: string;
   checks: DoctorCheck[];
   summary: { ok: number; warn: number; fail: number };
+  providers: ProviderStatus[];
+  legacyDb?: LegacyDbNotice;
 }
 
 export interface PiMcpConfigInspection {
@@ -425,6 +438,89 @@ function addPiConfigChecks(
   }
 }
 
+const PROVIDER_SOURCES: Record<ProviderId, string[]> = {
+  claude: ["claude-hook"],
+  codex: ["codex-hook"],
+  antigravity: ["antigravity-hook"],
+  pi: ["pi-extension"],
+  opencode: ["opencode-plugin"],
+};
+
+function loadLastEventTimestamps(dbPath: string): Map<string, number> {
+  const result = new Map<string, number>();
+  if (!existsSync(dbPath)) return result;
+  let db: Database | null = null;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    const rows = db
+      .query<{ source: string; last_ts: number | null }, []>(
+        "SELECT source, MAX(timestamp) AS last_ts FROM events GROUP BY source",
+      )
+      .all();
+    for (const row of rows) {
+      if (row.source && typeof row.last_ts === "number") {
+        result.set(row.source, row.last_ts);
+      }
+    }
+  } catch {
+  } finally {
+    try {
+      db?.close();
+    } catch {
+    }
+  }
+  return result;
+}
+
+function resolveCentralDbPath(homeDir: string): string {
+  const configured = process.env.WHAT_AI_DO_HOME?.trim();
+  const dir = configured ? resolve(configured) : join(homeDir, ".what-ai-do");
+  return join(dir, "traces.db");
+}
+
+export function inspectAllProviders(opts: {
+  projectDir: string;
+  homeDir: string;
+  dbPath?: string;
+  scope?: "user" | "project";
+}): ProviderStatus[] {
+  const ctx: InstallContext = {
+    scope: opts.scope ?? "project",
+    projectDir: resolve(opts.projectDir),
+    homeDir: opts.homeDir,
+    packageRoot: packageRoot(),
+    bunPath: resolveBunPath(),
+    dryRun: true,
+  };
+  const dbPath = opts.dbPath ?? resolveCentralDbPath(opts.homeDir);
+  const lastBySource = loadLastEventTimestamps(dbPath);
+  const ids: ProviderId[] = ["claude", "codex", "antigravity", "pi", "opencode"];
+  return ids.map((id) => {
+    const status = inspectProvider(id, ctx);
+    let lastEventAt: number | undefined;
+    for (const source of PROVIDER_SOURCES[id]) {
+      const ts = lastBySource.get(source);
+      if (ts !== undefined && (lastEventAt === undefined || ts > lastEventAt)) {
+        lastEventAt = ts;
+      }
+    }
+    if (lastEventAt !== undefined) {
+      return { ...status, lastEventAt };
+    }
+    return status;
+  });
+}
+
+function checkLegacyProjectDb(projectDir: string, homeDir: string): LegacyDbNotice | undefined {
+  const legacyPath = join(resolve(projectDir), ".what-ai-do", "traces.db");
+  if (!existsSync(legacyPath)) return undefined;
+  return {
+    path: legacyPath,
+    exists: true,
+    message: `Legacy per-project database found at ${legacyPath}. Open it with \`--db ${legacyPath}\` (central DB is ${resolveCentralDbPath(homeDir)}).`,
+  };
+}
+
 export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport> {
   const url = (opts.url ?? process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317").replace(
     /\/+$/,
@@ -558,6 +654,13 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     fail: checks.filter((check) => check.status === "fail").length,
   };
 
+  const providers = inspectAllProviders({
+    projectDir,
+    homeDir,
+    dbPath: opts.dbPath,
+  });
+  const legacyDb = checkLegacyProjectDb(projectDir, homeDir);
+
   return {
     ok: summary.fail === 0,
     url,
@@ -565,6 +668,8 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
     homeDir,
     checks,
     summary,
+    providers,
+    legacyDb,
   };
 }
 
@@ -575,6 +680,21 @@ export function formatDoctorReport(report: DoctorReport): string {
     const tag = check.status === "ok" ? "[OK]" : check.status === "warn" ? "[WARN]" : "[FAIL]";
     lines.push(`${tag} ${check.id} — ${check.message}`);
     if (check.guidance) lines.push(`     -> ${check.guidance}`);
+  }
+  if (report.providers.length > 0) {
+    lines.push("providers:");
+    for (const p of report.providers) {
+      const last = p.lastEventAt ? new Date(p.lastEventAt).toISOString() : "never";
+      lines.push(
+        `  ${p.provider}: detected=${p.detected} mcp=${p.mcpRegistered} hook=${p.hookInstalled} validPaths=${p.validPaths} duplicateHooks=${p.duplicateHooks} lastEvent=${last}`,
+      );
+      for (const note of p.notes) {
+        lines.push(`     -> ${note}`);
+      }
+    }
+  }
+  if (report.legacyDb?.exists) {
+    lines.push(`[INFO] legacy-db — ${report.legacyDb.message ?? report.legacyDb.path}`);
   }
   lines.push(
     `summary: ${report.summary.ok} ok, ${report.summary.warn} warn, ${report.summary.fail} fail`,
