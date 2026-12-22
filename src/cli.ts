@@ -1,12 +1,20 @@
 #!/usr/bin/env bun
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { WorkspaceWatcher } from "./capture/watcher";
 import { createMcpServer } from "./server/mcp";
 import { startHttpServer } from "./server/http";
 import { formatDoctorReport, runDoctor } from "./server/doctor";
-import { installForPlatform, type McpTransport, type Platform } from "./install";
+import {
+  installForPlatform,
+  setupProviders,
+  type McpTransport,
+  type Platform,
+  type SetupTarget,
+} from "./install";
+import { isProviderId } from "./providers/registry";
+import { HUMAN_TRANSITIONS } from "./improvement/schema";
 import { detectWadPlatform, type WadPlatform } from "./wad/platform";
 import { installWad } from "./wad/install";
 import { evaluateWad } from "./wad/evaluator";
@@ -132,6 +140,7 @@ async function main() {
       url: getFlag(args, "--url"),
       token: authToken,
       projectDir: getFlag(args, "--project"),
+      dbPath,
     });
     if (hasFlag(args, "--json")) {
       console.log(JSON.stringify(report, null, 2));
@@ -140,6 +149,125 @@ async function main() {
     }
     process.exitCode = report.ok ? 0 : 1;
     return;
+  }
+
+  if (command === "setup" || (command === "install" && hasFlag(args, "--provider"))) {
+    const providerFlag = getFlag(args, "--provider");
+    if (
+      providerFlag !== undefined &&
+      providerFlag !== "all" &&
+      providerFlag !== "generic" &&
+      !isProviderId(providerFlag)
+    ) {
+      console.error(
+        `Unknown provider: ${providerFlag} (use claude|codex|antigravity|pi|opencode|generic|all)`,
+      );
+      process.exit(1);
+    }
+    const scopeFlag = getFlag(args, "--scope");
+    if (scopeFlag !== undefined && scopeFlag !== "user" && scopeFlag !== "project") {
+      console.error(`Unknown scope: ${scopeFlag} (use user|project)`);
+      process.exit(1);
+    }
+    const dryRun = hasFlag(args, "--dry-run");
+    const remove = hasFlag(args, "--remove");
+    const projectDir = getFlag(args, "--project");
+    const homeDir = getFlag(args, "--home");
+    const url = getFlag(args, "--url");
+
+    const result = setupProviders({
+      provider: providerFlag as SetupTarget | undefined,
+      scope: scopeFlag as "user" | "project" | undefined,
+      projectDir,
+      homeDir,
+      dryRun,
+      remove,
+      serverUrl: url,
+    });
+
+    if (hasFlag(args, "--json")) {
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+
+    for (const warning of result.warnings) {
+      console.log(`[warn] ${warning}`);
+    }
+    console.log(`[setup] scope=${result.scope} targets=${result.targets.join(",")}`);
+    for (const action of result.actions) {
+      const prefix = dryRun ? "[dry-run] " : "";
+      console.log(`${prefix}[${action.provider}] ${action.operation} (${action.kind}): ${action.target} — ${action.summary}`);
+      if (action.snippet) {
+        console.log(action.snippet);
+      }
+    }
+    return;
+  }
+
+  if (command === "proposals") {
+    const subcommand = args[1] ?? "list";
+    const workspaceFlag = getFlag(args, "--workspace");
+    const workspaceRoot = workspaceFlag ? resolve(workspaceFlag) : undefined;
+    const id = getFlag(args, "--id");
+    const note = getFlag(args, "--note");
+    const asJson = hasFlag(args, "--json");
+
+    if (subcommand === "list") {
+      const store = new TraceStore(dbPath);
+      try {
+        const proposals = store.listProposals(workspaceRoot);
+        if (asJson) {
+          console.log(JSON.stringify(proposals, null, 2));
+        } else if (proposals.length === 0) {
+          console.log("No proposals found.");
+        } else {
+          for (const p of proposals) {
+            console.log(`${p.id} [${p.status}] (${p.effort}) ${p.title} — ${p.workspaceRoot}`);
+          }
+        }
+      } finally {
+        store.close();
+      }
+      return;
+    }
+
+    if (subcommand === "approve" || subcommand === "reject") {
+      if (!id) {
+        console.error(`Missing required --id for proposals ${subcommand}`);
+        process.exit(1);
+      }
+      const nextStatus = subcommand === "approve" ? "approved" : "rejected";
+      const store = new TraceStore(dbPath);
+      try {
+        const existing = store.getProposal(id);
+        if (!existing) {
+          console.error(`Proposal not found: ${id}`);
+          process.exitCode = 1;
+          return;
+        }
+        if (!HUMAN_TRANSITIONS[existing.status].includes(nextStatus)) {
+          console.error(`Cannot transition proposal ${id} from ${existing.status} to ${nextStatus}`);
+          process.exitCode = 1;
+          return;
+        }
+        const updated = store.updateProposal(id, {
+          status: nextStatus,
+          verificationNote: note,
+        });
+        if (asJson) {
+          console.log(JSON.stringify(updated, null, 2));
+        } else {
+          console.log(`${updated?.id} -> ${updated?.status}`);
+        }
+      } finally {
+        store.close();
+      }
+      return;
+    }
+
+    console.error(`Unknown proposals subcommand: ${subcommand}`);
+    console.error("Usage: bun run src/cli.ts proposals <list|approve|reject> [--workspace DIR] [--id ID] [--note TEXT] [--json]");
+    process.exit(1);
   }
 
   if (command === "install") {
@@ -400,10 +528,16 @@ async function main() {
   }
 
   console.error(`Unknown command: ${command}`);
-  console.error("Usage: bun run src/cli.ts [serve|--stdio|install|doctor|wad] [options]");
+  console.error("Usage: bun run src/cli.ts [serve|--stdio|setup|install|proposals|doctor|wad] [options]");
   console.error("  serve [--port 4317] [--host 127.0.0.1] [--db path] [--token secret] [--watch dir]");
   console.error(
+    "  setup [--provider claude|codex|antigravity|pi|opencode|generic|all] [--scope user|project] [--dry-run] [--remove] [--project DIR] [--home DIR]",
+  );
+  console.error(
     "  install <pi|claude|opencode|all> [--dry-run] [--project] [--mcp] [--transport stdio|http] [--url URL] [--token TOKEN] [--home DIR] [--config-dir DIR]",
+  );
+  console.error(
+    "  proposals <list|approve|reject> [--workspace DIR] [--id ID] [--note TEXT] [--json]",
   );
   console.error("  doctor [--url URL] [--token TOKEN] [--project DIR] [--json]");
   console.error("  wad detect [--project DIR] [--json]");

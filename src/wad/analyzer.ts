@@ -58,7 +58,7 @@ interface DetectionResult {
 
 interface HookSignal {
   eventId: string;
-  seq: number;
+  seq?: number;
   sessionId?: string;
   tool?: string;
   durationMs?: number;
@@ -826,7 +826,6 @@ function analyzeHooksLog(
     if (!isError && !isSlow) return;
     signals.push({
       eventId: `hook-log:${index + 1}`,
-      seq: index + 1,
       sessionId,
       tool: tool ? redactSecrets(tool) : undefined,
       durationMs,
@@ -864,7 +863,9 @@ function analyzeHooksLog(
           evidence: {
             sessionId,
             eventIds: errorSignals.map((signal) => signal.eventId),
-            seqs: errorSignals.map((signal) => signal.seq),
+            seqs: errorSignals
+              .map((signal) => signal.seq)
+              .filter((seq): seq is number => typeof seq === "number"),
             paths: [],
             commands: uniqueStrings(
               errorSignals
@@ -898,7 +899,9 @@ function analyzeHooksLog(
           evidence: {
             sessionId,
             eventIds: slowSignals.map((signal) => signal.eventId),
-            seqs: slowSignals.map((signal) => signal.seq),
+            seqs: slowSignals
+              .map((signal) => signal.seq)
+              .filter((seq): seq is number => typeof seq === "number"),
             paths: [],
             commands: uniqueStrings(
               slowSignals

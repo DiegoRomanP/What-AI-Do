@@ -202,6 +202,7 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
         "end_session",
         "get_session_events",
         "get_session_graph",
+        "list_proposals",
         "list_sessions",
         "log_command",
         "log_explore",
@@ -209,7 +210,10 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
         "log_file_read",
         "log_thought",
         "log_tool_call",
+        "prepare_improvement",
+        "save_proposal",
         "start_session",
+        "update_proposal",
       ]);
 
       const startResult = await client.callTool({
@@ -950,7 +954,7 @@ describe("MCP Server, Auth & Ingest/SSE API", () => {
       await client.connect(transport);
 
       const { tools } = await client.listTools();
-      expect(tools.length).toBe(15);
+      expect(tools.length).toBe(19);
       expect(tools.map((tool) => tool.name)).toContain("get_session_graph");
       expect(tools.map((tool) => tool.name)).toContain("analyze_session_process");
 

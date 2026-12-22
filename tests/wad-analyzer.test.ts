@@ -898,7 +898,7 @@ describe("wad analyzer baselines and hooks log", () => {
     expect(withHooks.metrics.totalDurationMs).toBe(15_000);
     const hookErrors = findingsByCategory(withHooks, "tool_error", "hook-session");
     expect(hookErrors[0].evidence.eventIds).toEqual(["hook-log:1"]);
-    expect(hookErrors[0].evidence.seqs).toEqual([1]);
+    expect(hookErrors[0].evidence.seqs).toEqual([]);
     expect(hookErrors[0].evidence.commands[0]).not.toContain(secret);
     expect(JSON.stringify(withHooks)).not.toContain(secret);
     const hookSlow = findingsByCategory(withHooks, "slow_step", "hook-session");
