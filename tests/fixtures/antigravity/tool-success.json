@@ -1,0 +1,17 @@
+{
+  "hookEvent": "postToolUse",
+  "sessionId": "ag-fixture-1",
+  "cwd": "/tmp/example-project",
+  "durationMs": 120,
+  "toolCall": {
+    "id": "ag-ok-1",
+    "name": "run_command",
+    "args": {
+      "command": "bun test"
+    }
+  },
+  "result": {
+    "output": "All tests passed",
+    "exitCode": 0
+  }
+}

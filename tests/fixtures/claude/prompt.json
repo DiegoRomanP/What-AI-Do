@@ -1,0 +1,6 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "claude-fixture-1",
+  "cwd": "/tmp/example-project",
+  "prompt": "Fix the failing unit test in src/math.ts and run bun test"
+}

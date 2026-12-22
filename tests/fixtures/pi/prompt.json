@@ -1,0 +1,14 @@
+{
+  "event": "message_end",
+  "sessionId": "pi-fixture-1",
+  "cwd": "/tmp/example-project",
+  "message": {
+    "role": "user",
+    "content": [
+      {
+        "type": "text",
+        "text": "Add validation for empty workspace paths"
+      }
+    ]
+  }
+}

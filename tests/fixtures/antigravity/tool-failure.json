@@ -1,0 +1,15 @@
+{
+  "hookEvent": "postToolUse",
+  "sessionId": "ag-fixture-1",
+  "cwd": "/tmp/example-project",
+  "durationMs": 205,
+  "toolCall": {
+    "id": "ag-fail-1",
+    "name": "run_command",
+    "args": {
+      "command": "bun run typecheck"
+    }
+  },
+  "error": "error TS2322: Type 'string' is not assignable to type 'number'",
+  "exitCode": 2
+}

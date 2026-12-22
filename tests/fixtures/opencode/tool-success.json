@@ -1,0 +1,19 @@
+{
+  "event": "tool.execute.after",
+  "cwd": "/tmp/example-project",
+  "input": {
+    "sessionID": "oc-fixture-1",
+    "callID": "oc-ok-1",
+    "tool": "bash",
+    "args": {
+      "command": "bun test"
+    }
+  },
+  "output": {
+    "output": "5 pass, 0 fail",
+    "metadata": {
+      "exitCode": 0,
+      "durationMs": 154
+    }
+  }
+}

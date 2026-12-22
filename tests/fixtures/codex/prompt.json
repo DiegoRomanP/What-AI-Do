@@ -1,0 +1,6 @@
+{
+  "hook_event_name": "UserPromptSubmit",
+  "session_id": "codex-fixture-1",
+  "cwd": "/tmp/example-project",
+  "prompt": "Update greet helper and add a unit test"
+}

@@ -1,0 +1,15 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "codex-fixture-1",
+  "cwd": "/tmp/example-project",
+  "tool_use_id": "cx-ok-1",
+  "tool_name": "shell",
+  "duration_ms": 96,
+  "tool_input": {
+    "command": "echo ok"
+  },
+  "tool_response": {
+    "stdout": "ok\n",
+    "exit_code": 0
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "event": "tool_execution_end",
+  "sessionId": "pi-fixture-1",
+  "cwd": "/tmp/example-project",
+  "toolCallId": "pi-edit-1",
+  "toolName": "edit",
+  "durationMs": 31,
+  "isError": false,
+  "args": {
+    "path": "/tmp/example-project/src/paths.ts"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "ok"
+      }
+    ]
+  }
+}

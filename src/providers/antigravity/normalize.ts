@@ -1,0 +1,202 @@
+import type { HookPhase, NormalizedHook, NormalizedToolKind } from "../types";
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function pickString(obj: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function pickNumber(obj: Record<string, unknown>, keys: string[]): number | undefined {
+  for (const key of keys) {
+    const value = obj[key];
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+  }
+  return undefined;
+}
+
+function classifyToolKind(toolName: string): NormalizedToolKind {
+  const lower = toolName.toLowerCase();
+  if (lower === "read" || lower === "read_file" || lower === "view_file") return "read";
+  if (
+    lower === "edit" ||
+    lower === "edit_file" ||
+    lower === "write" ||
+    lower === "write_file" ||
+    lower === "multiedit" ||
+    lower === "apply_patch" ||
+    lower === "delete"
+  ) {
+    return "edit";
+  }
+  if (
+    lower === "ls" ||
+    lower === "glob" ||
+    lower === "grep" ||
+    lower === "find" ||
+    lower === "list" ||
+    lower === "search"
+  ) {
+    return "explore";
+  }
+  if (lower === "bash" || lower === "shell" || lower === "run_command") return "command";
+  if (lower === "task" || lower === "agent" || lower === "subagent" || lower === "invoke_subagent") {
+    return "subagent";
+  }
+  return "other";
+}
+
+function extractText(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  const obj = asRecord(value);
+  if (!obj) return undefined;
+  if (typeof obj.output === "string") return obj.output;
+  if (typeof obj.stdout === "string") return obj.stdout;
+  if (typeof obj.stderr === "string" && obj.stderr) return obj.stderr;
+  if (typeof obj.error === "string") return obj.error;
+  if (typeof obj.message === "string") return obj.message;
+  try {
+    return JSON.stringify(obj);
+  } catch {
+    return undefined;
+  }
+}
+
+function mapPhase(eventName: string): HookPhase | null {
+  switch (eventName) {
+    case "userPromptSubmit":
+    case "UserPromptSubmit":
+    case "prompt":
+      return "prompt";
+    case "preToolUse":
+    case "PreToolUse":
+    case "pre_tool_use":
+      return "pre";
+    case "postToolUse":
+    case "PostToolUse":
+    case "post_tool_use":
+    case "postToolUseFailure":
+    case "PostToolUseFailure":
+      return "post";
+    case "sessionStart":
+    case "SessionStart":
+    case "session_start":
+      return "session_start";
+    case "sessionEnd":
+    case "SessionEnd":
+    case "session_end":
+      return "session_end";
+    case "subagentStart":
+    case "SubagentStart":
+    case "subagent_start":
+      return "subagent_start";
+    case "subagentStop":
+    case "SubagentStop":
+    case "subagent_stop":
+      return "subagent_stop";
+    case "stop":
+    case "Stop":
+    default:
+      return null;
+  }
+}
+
+export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
+  const obj = asRecord(raw);
+  if (!obj) return null;
+
+  const eventName = pickString(obj, ["hookEvent", "event", "hook_event_name", "eventName"]) ?? "";
+  const phase = mapPhase(eventName);
+  if (!phase) return null;
+
+  const sessionId = pickString(obj, ["sessionId", "session_id"]) ?? "antigravity-session";
+  const parentSessionId = pickString(obj, ["parentSessionId", "parent_session_id"]);
+  const cwd = pickString(obj, ["cwd", "workspaceRoot"]) ?? process.cwd();
+  const model = pickString(obj, ["model"]);
+
+  const toolCall = asRecord(obj.toolCall);
+  const callId =
+    (toolCall ? pickString(toolCall, ["id", "callId", "toolCallId"]) : undefined) ??
+    pickString(obj, ["callId", "toolUseId", "tool_use_id"]);
+
+  const result: NormalizedHook = {
+    phase,
+    sessionId,
+    ...(parentSessionId ? { parentSessionId } : {}),
+    cwd,
+    ...(callId ? { callId } : {}),
+    ...(model ? { model } : {}),
+  };
+
+  if (phase === "prompt") {
+    const prompt = pickString(obj, ["lastUserInput", "prompt", "userInput"]);
+    if (!prompt) return null;
+    result.prompt = prompt;
+    return result;
+  }
+
+  if (phase === "session_end" || phase === "subagent_stop") {
+    const reason = pickString(obj, ["reason", "summary"]);
+    result.outcome = {
+      status: "ok",
+      ...(reason ? { text: reason } : {}),
+    };
+    return result;
+  }
+
+  if (phase === "pre" || phase === "post") {
+    const toolName =
+      (toolCall ? pickString(toolCall, ["name", "toolName"]) : undefined) ??
+      pickString(obj, ["toolName", "tool_name"]) ??
+      "tool";
+    const args =
+      (toolCall ? asRecord(toolCall.args) ?? asRecord(toolCall.input) : undefined) ??
+      asRecord(obj.args) ??
+      asRecord(obj.tool_input) ??
+      {};
+
+    result.tool = {
+      kind: classifyToolKind(toolName),
+      name: toolName,
+      args,
+    };
+
+    if (phase === "post") {
+      const response = obj.error ?? obj.result ?? obj.output ?? obj.toolResponse ?? obj.tool_response;
+      const responseObj = asRecord(obj.result) ?? asRecord(obj.output);
+      const isFailure =
+        eventName === "postToolUseFailure" ||
+        eventName === "PostToolUseFailure" ||
+        obj.error !== undefined && obj.error !== null && obj.error !== "" ||
+        Boolean(responseObj?.isError) ||
+        responseObj?.status === "error";
+      const exitCode =
+        pickNumber(obj, ["exitCode", "exit_code"]) ??
+        (responseObj ? pickNumber(responseObj, ["exitCode", "exit_code"]) : undefined);
+      const durationMs =
+        pickNumber(obj, ["durationMs", "duration_ms"]) ??
+        (responseObj ? pickNumber(responseObj, ["durationMs", "duration_ms"]) : undefined);
+      const text = extractText(response);
+
+      result.outcome = {
+        status: isFailure || (exitCode !== undefined && exitCode !== 0) ? "error" : "ok",
+        ...(exitCode !== undefined ? { exitCode } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(text !== undefined ? { text } : {}),
+      };
+    }
+  }
+
+  return result;
+}
+
+export function antigravityHookResponse(_raw: unknown): string {
+  return "{}";
+}

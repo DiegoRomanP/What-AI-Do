@@ -1,0 +1,16 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "claude-fixture-1",
+  "cwd": "/tmp/example-project",
+  "tool_use_id": "tu-edit-1",
+  "tool_name": "Edit",
+  "duration_ms": 35,
+  "tool_input": {
+    "file_path": "/tmp/example-project/src/math.ts",
+    "old_string": "return a - b;",
+    "new_string": "return a + b;"
+  },
+  "tool_response": {
+    "ok": true
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "hookEvent": "postToolUse",
+  "sessionId": "ag-fixture-1",
+  "cwd": "/tmp/example-project",
+  "durationMs": 44,
+  "toolCall": {
+    "id": "ag-edit-1",
+    "name": "edit_file",
+    "args": {
+      "path": "/tmp/example-project/src/parser.ts"
+    }
+  },
+  "result": {
+    "output": "Updated src/parser.ts"
+  }
+}

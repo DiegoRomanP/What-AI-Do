@@ -1,5 +1,24 @@
-import { isAbsolute, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { SubagentPayload } from "../src/graph/types";
+
+export function readAuthToken(explicit?: string): string | undefined {
+  const fromArg = explicit?.trim();
+  if (fromArg) return fromArg;
+  const fromEnv = process.env.WHAT_AI_DO_TOKEN?.trim();
+  if (fromEnv) return fromEnv;
+  const configuredHome = process.env.WHAT_AI_DO_HOME?.trim();
+  const baseDir = configuredHome ? resolve(configuredHome) : join(homedir(), ".what-ai-do");
+  const tokenPath = join(baseDir, "token");
+  try {
+    if (!existsSync(tokenPath)) return undefined;
+    const token = readFileSync(tokenPath, "utf8").trim();
+    return token || undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Shared, dependency-free helpers for passive capture adapters.

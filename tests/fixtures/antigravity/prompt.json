@@ -1,0 +1,6 @@
+{
+  "hookEvent": "userPromptSubmit",
+  "sessionId": "ag-fixture-1",
+  "cwd": "/tmp/example-project",
+  "lastUserInput": "Refactor parser error handling and verify tests pass"
+}

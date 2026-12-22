@@ -1,0 +1,20 @@
+{
+  "event": "tool.execute.after",
+  "cwd": "/tmp/example-project",
+  "input": {
+    "sessionID": "oc-fixture-1",
+    "callID": "oc-fail-1",
+    "tool": "bash",
+    "args": {
+      "command": "bun run build"
+    }
+  },
+  "output": {
+    "output": "Build failed: syntax error",
+    "metadata": {
+      "exitCode": 1,
+      "durationMs": 412,
+      "isError": true
+    }
+  }
+}

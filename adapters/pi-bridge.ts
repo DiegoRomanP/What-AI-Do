@@ -6,6 +6,7 @@ import {
   extractEntries,
   extractResultText,
   extractSubagentSpawnInfo,
+  readAuthToken,
   resolveToolPath,
 } from "./core";
 
@@ -122,7 +123,7 @@ function deriveChildSessionIdFromContext(ctx: Record<string, unknown>): string |
 
 export default function piBridgeExtension(pi: PiExtensionLike): void {
   const serverUrl = (process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317").replace(/\/+$/, "");
-  const authToken = process.env.WHAT_AI_DO_TOKEN ?? "";
+  const authToken = readAuthToken() ?? "";
   const isSubagent =
     process.env.PI_SUBAGENT_CHILD === "1" || Boolean(process.env.PI_SUBAGENT_PARENT_SESSION);
   const parentSessionId = process.env.PI_SUBAGENT_PARENT_SESSION;

@@ -1,0 +1,15 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "codex-fixture-1",
+  "cwd": "/tmp/example-project",
+  "tool_use_id": "cx-fail-1",
+  "tool_name": "shell",
+  "duration_ms": 310,
+  "tool_input": {
+    "command": "bun test"
+  },
+  "tool_response": {
+    "stderr": "FAIL src/greet.test.ts",
+    "exit_code": 1
+  }
+}

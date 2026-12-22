@@ -1,0 +1,20 @@
+{
+  "event": "tool_execution_end",
+  "sessionId": "pi-fixture-1",
+  "cwd": "/tmp/example-project",
+  "toolCallId": "pi-fail-1",
+  "toolName": "bash",
+  "durationMs": 265,
+  "isError": true,
+  "args": {
+    "command": "bun run typecheck"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "Command exited with code 2\nerror TS2304: Cannot find name 'foo'"
+      }
+    ]
+  }
+}

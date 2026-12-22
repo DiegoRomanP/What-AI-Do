@@ -1,0 +1,16 @@
+{
+  "hook_event_name": "PostToolUseFailure",
+  "session_id": "claude-fixture-1",
+  "cwd": "/tmp/example-project",
+  "tool_use_id": "tu-fail-1",
+  "tool_name": "Bash",
+  "duration_ms": 287,
+  "tool_input": {
+    "command": "bun test src/math.test.ts"
+  },
+  "error": "Expected 4 to equal 5",
+  "tool_response": {
+    "stderr": "error: expect(received).toBe(expected)",
+    "exit_code": 1
+  }
+}

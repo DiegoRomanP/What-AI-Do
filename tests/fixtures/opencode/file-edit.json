@@ -1,0 +1,19 @@
+{
+  "event": "tool.execute.after",
+  "cwd": "/tmp/example-project",
+  "input": {
+    "sessionID": "oc-fixture-1",
+    "callID": "oc-edit-1",
+    "tool": "edit",
+    "args": {
+      "filePath": "/tmp/example-project/src/build.ts"
+    }
+  },
+  "output": {
+    "output": "edited",
+    "metadata": {
+      "filePath": "/tmp/example-project/src/build.ts",
+      "durationMs": 28
+    }
+  }
+}

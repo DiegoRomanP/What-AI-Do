@@ -5,6 +5,7 @@ import {
   displayPath,
   extractEntries,
   extractSubagentSpawnInfo,
+  readAuthToken,
   resolveToolPath,
 } from "./core";
 
@@ -308,13 +309,29 @@ export function handleOpencodeToolAfter(
   }
 }
 
-export default function opencodePlugin(options?: OpencodePluginOptions) {
-  const adapterOptions: OpencodeAdapterOptions = {
-    serverUrl: options?.serverUrl ?? process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317",
-    authToken: options?.authToken ?? process.env.WHAT_AI_DO_TOKEN,
-    cwd: options?.cwd,
+export interface OpencodeV2Context {
+  tool?: {
+    hook?: (
+      name: string,
+      handler: (input: unknown, output?: unknown) => unknown | Promise<unknown>,
+    ) => void | (() => void);
   };
+  event?: {
+    subscribe?: (handler: (event: unknown) => unknown | Promise<unknown>) => void | (() => void);
+  };
+  directory?: string;
+}
 
+function buildAdapterOptions(options?: OpencodePluginOptions, fallbackCwd?: string): OpencodeAdapterOptions {
+  return {
+    serverUrl: options?.serverUrl ?? process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317",
+    authToken: readAuthToken(options?.authToken),
+    cwd: options?.cwd ?? fallbackCwd,
+  };
+}
+
+export function server(options?: OpencodePluginOptions) {
+  const adapterOptions = buildAdapterOptions(options);
   return {
     id: "mcp-what-ai-do",
     event: async (arg: unknown) => {
@@ -326,4 +343,40 @@ export default function opencodePlugin(options?: OpencodePluginOptions) {
       return undefined;
     },
   };
+}
+
+export function setup(ctx: OpencodeV2Context, options?: OpencodePluginOptions) {
+  const adapterOptions = buildAdapterOptions(options, ctx?.directory);
+  const cleanups: Array<() => void> = [];
+
+  try {
+    const unsubEvent = ctx?.event?.subscribe?.(async (event: unknown) => {
+      handleOpencodeSessionEvent(event, adapterOptions);
+      return undefined;
+    });
+    if (typeof unsubEvent === "function") cleanups.push(unsubEvent);
+  } catch {
+  }
+
+  try {
+    const unsubTool = ctx?.tool?.hook?.("execute.after", async (input: unknown, output?: unknown) => {
+      handleOpencodeToolAfter(input, output, adapterOptions);
+      return undefined;
+    });
+    if (typeof unsubTool === "function") cleanups.push(unsubTool);
+  } catch {
+  }
+
+  return () => {
+    for (const cleanup of cleanups) {
+      try {
+        cleanup();
+      } catch {
+      }
+    }
+  };
+}
+
+export default function opencodePlugin(options?: OpencodePluginOptions) {
+  return server(options);
 }

@@ -1,0 +1,6 @@
+{
+  "event": "prompt",
+  "sessionID": "oc-fixture-1",
+  "cwd": "/tmp/example-project",
+  "prompt": "Fix the build script exit status handling"
+}

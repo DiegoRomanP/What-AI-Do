@@ -1,0 +1,20 @@
+{
+  "event": "tool_execution_end",
+  "sessionId": "pi-fixture-1",
+  "cwd": "/tmp/example-project",
+  "toolCallId": "pi-ok-1",
+  "toolName": "bash",
+  "durationMs": 88,
+  "isError": false,
+  "args": {
+    "command": "bun test"
+  },
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "ok\n"
+      }
+    ]
+  }
+}

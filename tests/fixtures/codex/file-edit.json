@@ -1,0 +1,14 @@
+{
+  "hook_event_name": "PostToolUse",
+  "session_id": "codex-fixture-1",
+  "cwd": "/tmp/example-project",
+  "tool_use_id": "cx-patch-1",
+  "tool_name": "apply_patch",
+  "duration_ms": 48,
+  "tool_input": {
+    "patch": "*** Begin Patch\n*** Update File: src/greet.ts\n@@\n-export const hi = 'old';\n+export const hi = 'new';\n*** Add File: src/greet.test.ts\n+import { expect, test } from 'bun:test';\n*** Delete File: src/legacy.ts\n*** End Patch"
+  },
+  "tool_response": {
+    "output": "Success. Updated the following files:\nM src/greet.ts\nA src/greet.test.ts\nD src/legacy.ts"
+  }
+}
