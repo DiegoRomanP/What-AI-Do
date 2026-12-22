@@ -222,7 +222,7 @@ describe("wadPaths", () => {
     const opencode = wadPaths(projectDir, "opencode");
     expect(opencode.agentsDir).toBe(join(projectDir, ".opencode", "agents"));
     expect(opencode.commandsDir).toBe(join(projectDir, ".opencode", "commands", "wad"));
-    expect(opencode.hooksPath).toBe(join(projectDir, ".opencode", "plugin", "wad-hooks.ts"));
+    expect(opencode.hooksPath).toBe(join(projectDir, ".opencode", "plugins", "wad-hooks.ts"));
     expect(opencode.piExtensionPath).toBeNull();
 
     const codex = wadPaths(projectDir, "codex");

@@ -5,6 +5,22 @@ import type { ConcreteHarnessId, HarnessDetection, HarnessId } from "./types";
 
 const ENV_MARKERS: Array<{ harness: ConcreteHarnessId; vars: string[] }> = [
   {
+    harness: "pi",
+    vars: ["PI_SESSION_ID", "PI_CODING_AGENT", "PI_PROVIDER"],
+  },
+  {
+    harness: "claude",
+    vars: ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"],
+  },
+  {
+    harness: "opencode",
+    vars: ["OPENCODE", "OPENCODE_BIN", "OPENCODE_SESSION"],
+  },
+  {
+    harness: "codex",
+    vars: ["CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID"],
+  },
+  {
     harness: "antigravity",
     vars: [
       "ANTIGRAVITY_AGENT",
@@ -16,30 +32,14 @@ const ENV_MARKERS: Array<{ harness: ConcreteHarnessId; vars: string[] }> = [
       "AGY_HOME",
     ],
   },
-  {
-    harness: "claude",
-    vars: ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"],
-  },
-  {
-    harness: "pi",
-    vars: ["PI_SESSION_ID", "PI_CODING_AGENT", "PI_PROVIDER"],
-  },
-  {
-    harness: "opencode",
-    vars: ["OPENCODE", "OPENCODE_BIN", "OPENCODE_SESSION"],
-  },
-  {
-    harness: "codex",
-    vars: ["CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID"],
-  },
 ];
 
 const PROJECT_MARKERS: Array<{ harness: ConcreteHarnessId; paths: string[] }> = [
-  { harness: "antigravity", paths: [join(".agents", "hooks.json"), join(".agents", "plugins")] },
-  { harness: "claude", paths: [".claude", ".mcp.json"] },
   { harness: "pi", paths: [".pi"] },
+  { harness: "claude", paths: [".claude", ".mcp.json"] },
   { harness: "opencode", paths: [".opencode", "opencode.json", "opencode.jsonc"] },
   { harness: "codex", paths: [".codex"] },
+  { harness: "antigravity", paths: [join(".agents", "hooks.json"), join(".agents", "plugins")] },
 ];
 
 const USER_MARKERS: Array<{ harness: ConcreteHarnessId; paths: string[] }> = [

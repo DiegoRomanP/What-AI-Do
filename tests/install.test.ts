@@ -81,7 +81,7 @@ describe("installForPlatform", () => {
     expect(opencode.actions).toHaveLength(1);
     expect(opencode.actions[0].kind).toBe("write");
     expect(opencode.actions[0].path).toBe(
-      join(homeDir, ".config", "opencode", "plugin", "mcp-what-ai-do.ts"),
+      join(homeDir, ".config", "opencode", "plugins", "mcp-what-ai-do.ts"),
     );
     expect(existsSync(join(homeDir, ".config", "opencode"))).toBe(false);
   });
@@ -229,7 +229,7 @@ describe("installForPlatform", () => {
 
   test("opencode writes plugin shim re-exporting the absolute opencode-plugin path", () => {
     const { homeDir, projectDir } = makeTempDirs();
-    const shimPath = join(homeDir, ".config", "opencode", "plugin", "mcp-what-ai-do.ts");
+    const shimPath = join(homeDir, ".config", "opencode", "plugins", "mcp-what-ai-do.ts");
 
     const result = installForPlatform("opencode", {
       homeDir,
@@ -254,7 +254,7 @@ describe("installForPlatform", () => {
       serverUrl: SERVER_URL,
       configDir: customConfigDir,
     });
-    const customShim = join(customConfigDir, "plugin", "mcp-what-ai-do.ts");
+    const customShim = join(customConfigDir, "plugins", "mcp-what-ai-do.ts");
     expect(custom.actions[0]).toMatchObject({ kind: "write", path: customShim });
     expect(existsSync(customShim)).toBe(true);
   });

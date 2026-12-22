@@ -137,13 +137,15 @@ describe("F3 setup installer", () => {
     expect(tomlAfter).not.toContain("[mcp_servers.what-ai-do]");
   });
 
-  test("antigravity setup uses ~/.gemini/config for user scope and .agents for project scope", () => {
+  test("antigravity setup uses ~/.gemini/config for user scope and .agents plugin for project scope", () => {
     const { homeDir, projectDir } = makeEnvDirs();
 
     setupProviders({ provider: "antigravity", scope: "project", homeDir, projectDir });
-    expect(existsSync(join(projectDir, ".agents", "mcp_config.json"))).toBe(true);
+    expect(existsSync(join(projectDir, ".agents", "plugins", "what-ai-do", "plugin.json"))).toBe(true);
+    expect(existsSync(join(projectDir, ".agents", "plugins", "what-ai-do", "mcp_config.json"))).toBe(true);
     expect(existsSync(join(projectDir, ".agents", "hooks.json"))).toBe(true);
     expect(existsSync(join(projectDir, ".agents", "skills", "wad-improve", "SKILL.md"))).toBe(true);
+    expect(existsSync(join(projectDir, ".agents", "skills", "wad-review", "SKILL.md"))).toBe(true);
 
     setupProviders({ provider: "antigravity", scope: "user", homeDir, projectDir });
     expect(existsSync(join(homeDir, ".gemini", "config", "mcp_config.json"))).toBe(true);
@@ -191,6 +193,16 @@ describe("F3 setup installer", () => {
     expect(res.warnings.some((w) => w.includes("bun add -g"))).toBe(true);
     expect(res.actions[0].operation).toBe("manual");
     expect(res.actions[0].snippet).toContain("what-ai-do");
+  });
+
+  test("project scope auto-detection ignores unrelated homeDir harnesses", () => {
+    const { homeDir, projectDir } = makeEnvDirs();
+    mkdirSync(join(homeDir, ".claude"), { recursive: true });
+    mkdirSync(join(homeDir, ".codex"), { recursive: true });
+    mkdirSync(join(projectDir, ".agents", "plugins"), { recursive: true });
+
+    const res = setupProviders({ scope: "project", homeDir, projectDir, dryRun: true });
+    expect(res.targets).toEqual(["antigravity"]);
   });
 });
 
@@ -286,6 +298,17 @@ describe("F3 CLI proposals and doctor", () => {
     expect(claude?.duplicateHooks).toBe(true);
     expect(claude?.lastEventAt).toBe(ev.timestamp);
 
+    const configuredReport = await runDoctor({
+      url: "http://127.0.0.1:1",
+      token: "",
+      projectDir,
+      homeDir,
+      dbPath,
+      timeoutMs: 2000,
+    });
+    expect(configuredReport.legacyDb).toBeUndefined();
+
+    rmSync(join(legacyDir, "config.json"), { force: true });
     const report = await runDoctor({
       url: "http://127.0.0.1:1",
       token: "",

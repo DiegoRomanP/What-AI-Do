@@ -493,7 +493,7 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
       }
     }
   } else if (platform === "opencode") {
-    const target = join(projectDir, ".opencode", "plugin", "wad-hooks.ts");
+    const target = join(projectDir, ".opencode", "plugins", "wad-hooks.ts");
     actions.push(
       planWrite(projectDir, target, opencodeHooksScript(), "OpenCode plugin hook (tool.execute.after)", dryRun),
     );

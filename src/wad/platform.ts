@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { detectHarness } from "../harness/detect";
 
 export type WadPlatform = "pi" | "claude" | "opencode" | "codex" | "antigravity" | "generic";
 
@@ -7,25 +8,6 @@ export interface WadDetection {
   platform: WadPlatform;
   evidence: string[];
 }
-
-const ENV_MARKERS: Array<{ platform: WadPlatform; vars: string[] }> = [
-  { platform: "pi", vars: ["PI_SESSION_ID", "PI_CODING_AGENT", "PI_PROVIDER"] },
-  { platform: "claude", vars: ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] },
-  { platform: "opencode", vars: ["OPENCODE", "OPENCODE_BIN", "OPENCODE_SESSION"] },
-  { platform: "codex", vars: ["CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID"] },
-  {
-    platform: "antigravity",
-    vars: [
-      "ANTIGRAVITY_AGENT",
-      "ANTIGRAVITY_CONVERSATION_ID",
-      "ANTIGRAVITY_APP_DATA_DIR",
-      "ANTIGRAVITY_PROJECT_ID",
-      "ANTIGRAVITY_TRAJECTORY_ID",
-      "ANTIGRAVITY_CLI",
-      "AGY_HOME",
-    ],
-  },
-];
 
 const SOURCE_TO_PLATFORM: Partial<Record<string, WadPlatform>> = {
   "antigravity-hook": "antigravity",
@@ -58,42 +40,16 @@ export function platformFromSession(
   return undefined;
 }
 
-const DIR_MARKERS: Array<{ platform: WadPlatform; dir: string }> = [
-  { platform: "pi", dir: ".pi" },
-  { platform: "claude", dir: ".claude" },
-  { platform: "opencode", dir: ".opencode" },
-  { platform: "codex", dir: ".codex" },
-];
-
 export function detectWadPlatform(opts?: {
   env?: Record<string, string | undefined>;
   cwd?: string;
   exists?: (p: string) => boolean;
 }): WadDetection {
-  const env = opts?.env ?? process.env;
-  const cwd = opts?.cwd ?? process.cwd();
-  const exists = opts?.exists ?? ((p: string) => existsSync(p));
-
-  for (const marker of ENV_MARKERS) {
-    for (const name of marker.vars) {
-      const value = env[name];
-      if (typeof value === "string" && value.length > 0) {
-        return { platform: marker.platform, evidence: [`env:${name}`] };
-      }
-    }
-  }
-
-  for (const marker of DIR_MARKERS) {
-    if (exists(join(cwd, marker.dir))) {
-      return { platform: marker.platform, evidence: [`dir:${marker.dir}`] };
-    }
-  }
-
-  if (exists(join(cwd, ".agents"))) {
-    return { platform: "generic", evidence: ["dir:.agents"] };
-  }
-
-  return { platform: "generic", evidence: ["default:generic"] };
+  const detection = detectHarness(opts);
+  const evidence = detection.evidence.map((entry) =>
+    entry.startsWith("project:") ? `dir:${entry.slice("project:".length)}` : entry,
+  );
+  return { platform: detection.harness, evidence };
 }
 
 export interface WadPaths {
@@ -136,8 +92,8 @@ export function wadPaths(projectDir: string, platform: WadPlatform): WadPaths {
     case "opencode":
       agentsDir = join(projectDir, ".opencode", "agents");
       commandsDir = join(projectDir, ".opencode", "commands", "wad");
-      hooksPath = join(projectDir, ".opencode", "plugin", "wad-hooks.ts");
-      notes.push("OpenCode usa comandos en .opencode/commands/wad y un plugin en .opencode/plugin/wad-hooks.ts.");
+      hooksPath = join(projectDir, ".opencode", "plugins", "wad-hooks.ts");
+      notes.push("OpenCode usa comandos en .opencode/commands/wad y un plugin en .opencode/plugins/wad-hooks.ts.");
       break;
     case "codex":
       agentsDir = join(projectDir, ".codex", "agents");
