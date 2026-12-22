@@ -1,7 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { InstallAction, InstallContext, ProviderStatus } from "../types";
+import { resolveHarnessPaths } from "../../harness/registry";
 import {
+  SERVER_NAME,
   atomicWriteFile,
   cliEntryPath,
   inspectHooksJson,
@@ -10,20 +12,20 @@ import {
 } from "../../install";
 
 const CODEX_EVENTS = ["PreToolUse", "PostToolUse", "UserPromptSubmit", "SessionEnd"] as const;
-const CODEX_SECTION_HEADER = "[mcp_servers.what-ai-do]";
+
+function codexSectionHeader(): string {
+  return `[mcp_servers.${SERVER_NAME}]`;
+}
 
 function codexPaths(ctx: InstallContext) {
-  const baseDir =
-    ctx.scope === "project" ? join(ctx.projectDir, ".codex") : join(ctx.homeDir, ".codex");
-  const skillsDir =
-    ctx.scope === "project"
-      ? join(ctx.projectDir, ".agents", "skills")
-      : join(ctx.homeDir, ".agents", "skills");
+  const p = resolveHarnessPaths("codex", ctx.scope, ctx.projectDir, ctx.homeDir);
+  if (!p.mcpPath || !p.hooksPath) {
+    throw new Error("Codex harness paths are incomplete");
+  }
   return {
-    baseDir,
-    configTomlPath: join(baseDir, "config.toml"),
-    hooksPath: join(baseDir, "hooks.json"),
-    skillsDir,
+    configTomlPath: p.mcpPath,
+    hooksPath: p.hooksPath,
+    skillsDir: p.skillsDir,
   };
 }
 
@@ -32,8 +34,12 @@ function tomlString(value: string): string {
 }
 
 function buildCodexTomlSection(ctx: InstallContext): string {
-  const args = ["run", cliEntryPath(ctx.packageRoot), "--stdio"].map(tomlString).join(", ");
-  return `${CODEX_SECTION_HEADER}\ncommand = ${tomlString(ctx.bunPath)}\nargs = [${args}]\n`;
+  const rawArgs = ["run", cliEntryPath(ctx.packageRoot), "--stdio"];
+  if (ctx.scope === "project") {
+    rawArgs.push("--db", join(ctx.projectDir, ".what-ai-do", "traces.db"));
+  }
+  const args = rawArgs.map(tomlString).join(", ");
+  return `${codexSectionHeader()}\ncommand = ${tomlString(ctx.bunPath)}\nargs = [${args}]\n`;
 }
 
 function removeTomlSection(raw: string, header: string): { text: string; removed: boolean } {
@@ -60,6 +66,7 @@ function removeTomlSection(raw: string, header: string): { text: string; removed
 }
 
 function mergeCodexToml(ctx: InstallContext, filePath: string): InstallAction {
+  const header = codexSectionHeader();
   const section = buildCodexTomlSection(ctx);
   const existed = existsSync(filePath);
   let raw = "";
@@ -88,14 +95,14 @@ function mergeCodexToml(ctx: InstallContext, filePath: string): InstallAction {
         summary: `Codex config not present at ${filePath}`,
       };
     }
-    const { text, removed } = removeTomlSection(raw, CODEX_SECTION_HEADER);
+    const { text, removed } = removeTomlSection(raw, header);
     if (!removed) {
       return {
         provider: "codex",
         target: filePath,
         kind: "mcp",
         operation: "skip",
-        summary: `MCP section ${CODEX_SECTION_HEADER} not present in ${filePath}`,
+        summary: `MCP section ${header} not present in ${filePath}`,
       };
     }
     if (!ctx.dryRun) {
@@ -106,7 +113,7 @@ function mergeCodexToml(ctx: InstallContext, filePath: string): InstallAction {
       target: filePath,
       kind: "mcp",
       operation: "remove",
-      summary: `Removed ${CODEX_SECTION_HEADER} from ${filePath}`,
+      summary: `Removed ${header} from ${filePath}`,
     };
   }
 
@@ -117,11 +124,11 @@ function mergeCodexToml(ctx: InstallContext, filePath: string): InstallAction {
       target: filePath,
       kind: "mcp",
       operation: "skip",
-      summary: `Codex MCP section ${CODEX_SECTION_HEADER} already up to date`,
+      summary: `Codex MCP section ${header} already up to date`,
     };
   }
 
-  const stripped = existed ? removeTomlSection(normalizedRaw, CODEX_SECTION_HEADER).text : "";
+  const stripped = existed ? removeTomlSection(normalizedRaw, header).text : "";
   const separator = stripped.length > 0 && !stripped.endsWith("\n\n") ? "\n" : "";
   const next = `${stripped}${separator}${section}`;
   if (!ctx.dryRun) {
@@ -132,7 +139,7 @@ function mergeCodexToml(ctx: InstallContext, filePath: string): InstallAction {
     target: filePath,
     kind: "mcp",
     operation: existed ? "update" : "create",
-    summary: `Configure Codex MCP server ${CODEX_SECTION_HEADER} in ${filePath}`,
+    summary: `Configure Codex MCP server ${header} in ${filePath}`,
   };
 }
 
@@ -144,9 +151,10 @@ function inspectCodexToml(filePath: string): { registered: boolean; validPaths: 
   } catch {
     return { registered: false, validPaths: false, note: `${filePath}: unreadable` };
   }
-  const idx = raw.indexOf(CODEX_SECTION_HEADER);
+  const header = codexSectionHeader();
+  const idx = raw.indexOf(header);
   if (idx === -1) return { registered: false, validPaths: true };
-  const after = raw.slice(idx + CODEX_SECTION_HEADER.length);
+  const after = raw.slice(idx + header.length);
   const nextSectionIdx = after.search(/^\s*\[/m);
   const block = nextSectionIdx === -1 ? after : after.slice(0, nextSectionIdx);
   const cmdMatch = block.match(/^\s*command\s*=\s*"([^"]+)"/m);
@@ -178,7 +186,9 @@ export function codexInstall(ctx: InstallContext): InstallAction[] {
 export function codexInspect(ctx: InstallContext): ProviderStatus {
   const p = codexPaths(ctx);
   const detected =
-    existsSync(join(ctx.projectDir, ".codex")) || existsSync(join(ctx.homeDir, ".codex"));
+    ctx.scope === "project"
+      ? existsSync(join(ctx.projectDir, ".codex"))
+      : existsSync(join(ctx.homeDir, ".codex"));
   const mcp = inspectCodexToml(p.configTomlPath);
   const hooks = inspectHooksJson(p.hooksPath, CODEX_EVENTS);
   const notes: string[] = [];
