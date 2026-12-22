@@ -10,6 +10,7 @@ import {
 import { dirname, resolve } from "node:path";
 import { WorkspaceWatcher } from "../src/capture/watcher";
 import { startHttpServer } from "../src/server/http";
+import { defaultDbPath } from "../src/paths";
 import { TraceBus } from "../src/store/bus";
 import { TraceStore } from "../src/store/sqlite";
 
@@ -191,7 +192,7 @@ async function readStream(
 async function main(): Promise<void> {
   const argv = process.argv.slice(2);
   const port = Number(readArg(argv, "--port") ?? process.env.WHAT_AI_DO_PORT ?? 4317);
-  const dbPath = resolve(readArg(argv, "--db") ?? process.env.WHAT_AI_DO_DB ?? ".what-ai-do/traces.db");
+  const dbPath = resolve(readArg(argv, "--db") ?? process.env.WHAT_AI_DO_DB ?? defaultDbPath());
   const watchDir = readArg(argv, "--watch") ?? process.env.WHAT_AI_DO_WATCH;
   const resolvedToken = resolveTunnelToken({
     tokenFlag: readArg(argv, "--token"),

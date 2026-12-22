@@ -16,6 +16,7 @@ export type EventSource =
   | "claude-hook"
   | "claude-hook-child"
   | "codex-hook"
+  | "antigravity-hook"
   | "opencode-plugin"
   | "watcher";
 

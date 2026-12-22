@@ -13,6 +13,14 @@ import type {
   TraceEventInput,
   TraceSession,
 } from "../graph/types";
+import type {
+  ProposalChange,
+  ProposalEffort,
+  ProposalEvidence,
+  ProposalInput,
+  ProposalRecord,
+  ProposalStatus,
+} from "../improvement/schema";
 
 interface SessionRow {
   id: string;
@@ -49,6 +57,31 @@ interface EventRow {
   duration_ms: number | null;
   content_hash: string | null;
   payload_json: string;
+}
+
+interface ProposalRow {
+  id: string;
+  workspace_root: string;
+  status: ProposalStatus;
+  title: string;
+  problem: string;
+  root_cause: string;
+  evidence_json: string;
+  changes_json: string;
+  acceptance_json: string;
+  risks_json: string;
+  effort: ProposalEffort;
+  agent_process_json: string | null;
+  created_at: number;
+  updated_at: number;
+  approved_at: number | null;
+  applied_at: number | null;
+  verified_at: number | null;
+  rejected_at: number | null;
+  baseline_metrics_json: string | null;
+  verified_metrics_json: string | null;
+  metric_delta_json: string | null;
+  verification_note: string | null;
 }
 
 export interface CreateSessionInput {
@@ -149,6 +182,33 @@ export class TraceStore {
     }
     this.db.run("CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id)");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_sessions_run ON sessions(parent_session_id, run_id)");
+    this.db.run(`
+      CREATE TABLE IF NOT EXISTS proposals (
+        id TEXT PRIMARY KEY,
+        workspace_root TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'proposed',
+        title TEXT NOT NULL,
+        problem TEXT NOT NULL,
+        root_cause TEXT NOT NULL,
+        evidence_json TEXT NOT NULL,
+        changes_json TEXT NOT NULL,
+        acceptance_json TEXT NOT NULL,
+        risks_json TEXT NOT NULL,
+        effort TEXT NOT NULL,
+        agent_process_json TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        approved_at INTEGER,
+        applied_at INTEGER,
+        verified_at INTEGER,
+        rejected_at INTEGER,
+        baseline_metrics_json TEXT,
+        verified_metrics_json TEXT,
+        metric_delta_json TEXT,
+        verification_note TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_proposals_workspace ON proposals(workspace_root, updated_at);
+    `);
   }
 
   private mapSession(row: SessionRow): TraceSession {
@@ -266,11 +326,75 @@ export class TraceStore {
     return row ? this.mapSession(row) : null;
   }
 
+  private mapProposal(row: ProposalRow): ProposalRecord {
+    return {
+      id: row.id,
+      workspaceRoot: row.workspace_root,
+      status: row.status,
+      title: row.title,
+      problem: row.problem,
+      rootCause: row.root_cause,
+      evidence: JSON.parse(row.evidence_json) as ProposalEvidence[],
+      changes: JSON.parse(row.changes_json) as ProposalChange[],
+      acceptance: JSON.parse(row.acceptance_json) as string[],
+      risks: JSON.parse(row.risks_json) as string[],
+      effort: row.effort,
+      agentProcess: row.agent_process_json
+        ? (JSON.parse(row.agent_process_json) as string[])
+        : undefined,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      approvedAt: row.approved_at ?? undefined,
+      appliedAt: row.applied_at ?? undefined,
+      verifiedAt: row.verified_at ?? undefined,
+      rejectedAt: row.rejected_at ?? undefined,
+      baselineMetrics: row.baseline_metrics_json
+        ? (JSON.parse(row.baseline_metrics_json) as Record<string, number>)
+        : undefined,
+      verifiedMetrics: row.verified_metrics_json
+        ? (JSON.parse(row.verified_metrics_json) as Record<string, number>)
+        : undefined,
+      metricDelta: row.metric_delta_json
+        ? (JSON.parse(row.metric_delta_json) as Record<string, number>)
+        : undefined,
+      verificationNote: row.verification_note ?? undefined,
+    };
+  }
+
   listSessions(limit = 50): TraceSession[] {
     const rows = this.db
       .query<SessionRow, [number]>("SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?")
       .all(limit);
     return rows.map((row) => this.mapSession(row));
+  }
+
+  listSessionsByWorkspace(workspaceRoot: string, limit = 50): TraceSession[] {
+    const rows = this.db
+      .query<SessionRow, [string, number]>(
+        "SELECT * FROM sessions WHERE workspace_root = ? ORDER BY updated_at DESC LIMIT ?",
+      )
+      .all(workspaceRoot, limit);
+    return rows.map((row) => this.mapSession(row));
+  }
+
+  listWorkspaces(): string[] {
+    const rows = this.db
+      .query<{ workspace_root: string }, []>(
+        "SELECT DISTINCT workspace_root FROM sessions WHERE workspace_root IS NOT NULL AND workspace_root != '' ORDER BY workspace_root ASC",
+      )
+      .all();
+    return rows.map((row) => row.workspace_root);
+  }
+
+  setSessionPromptIfEmpty(sessionId: string, prompt: string): boolean {
+    const trimmed = prompt.trim();
+    if (!trimmed) return false;
+    const result = this.db
+      .query(
+        "UPDATE sessions SET prompt = ?, updated_at = ? WHERE id = ? AND (prompt IS NULL OR TRIM(prompt) = '')",
+      )
+      .run(trimmed, Date.now(), sessionId);
+    return Number(result.changes ?? 0) > 0;
   }
 
   listChildSessions(parentSessionId: string): TraceSession[] {
@@ -324,15 +448,22 @@ export class TraceStore {
 
     const timestamp = input.timestamp ?? Date.now();
 
-    // 1) Deduplicate by (sessionId, toolCallId) when toolCallId is provided
     if (input.toolCallId) {
-      const existingByCall = this.db
-        .query<EventRow, [string, string]>(
-          "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? LIMIT 1",
+      const candidates = this.db
+        .query<EventRow, [string, string, EventType]>(
+          "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND type = ?",
         )
-        .get(sessionId, input.toolCallId);
-      if (existingByCall) {
-        return this.mapEvent(existingByCall) as TraceEvent<T>;
+        .all(sessionId, input.toolCallId, input.type);
+      const inputPath =
+        input.payload && typeof input.payload === "object" && "path" in input.payload
+          ? String((input.payload as { path?: unknown }).path ?? "")
+          : "";
+      for (const candidate of candidates) {
+        const parsed = JSON.parse(candidate.payload_json) as { path?: unknown };
+        const candidatePath = typeof parsed.path === "string" ? parsed.path : "";
+        if (candidatePath === inputPath) {
+          return this.mapEvent(candidate) as TraceEvent<T>;
+        }
       }
     }
 
@@ -568,6 +699,107 @@ export class TraceStore {
       )
       .get(sessionId, eventId);
     return row ? this.mapEvent(row) : null;
+  }
+
+  createProposal(
+    workspaceRoot: string,
+    input: ProposalInput,
+    opts?: { id?: string; baselineMetrics?: Record<string, number>; now?: number },
+  ): ProposalRecord {
+    const id = opts?.id ?? crypto.randomUUID();
+    const now = opts?.now ?? Date.now();
+    this.db
+      .query(
+        `INSERT INTO proposals (
+          id, workspace_root, status, title, problem, root_cause,
+          evidence_json, changes_json, acceptance_json, risks_json,
+          effort, agent_process_json, created_at, updated_at, baseline_metrics_json
+        ) VALUES (?, ?, 'proposed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        workspaceRoot,
+        input.title,
+        input.problem,
+        input.rootCause,
+        JSON.stringify(input.evidence),
+        JSON.stringify(input.changes),
+        JSON.stringify(input.acceptance),
+        JSON.stringify(input.risks),
+        input.effort,
+        input.agentProcess ? JSON.stringify(input.agentProcess) : null,
+        now,
+        now,
+        opts?.baselineMetrics ? JSON.stringify(opts.baselineMetrics) : null,
+      );
+    return this.getProposal(id)!;
+  }
+
+  getProposal(id: string): ProposalRecord | null {
+    const row = this.db
+      .query<ProposalRow, [string]>("SELECT * FROM proposals WHERE id = ? LIMIT 1")
+      .get(id);
+    return row ? this.mapProposal(row) : null;
+  }
+
+  listProposals(workspaceRoot?: string, status?: ProposalStatus): ProposalRecord[] {
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (workspaceRoot) {
+      clauses.push("workspace_root = ?");
+      params.push(workspaceRoot);
+    }
+    if (status) {
+      clauses.push("status = ?");
+      params.push(status);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const rows = this.db
+      .query<ProposalRow, string[]>(`SELECT * FROM proposals ${where} ORDER BY updated_at DESC`)
+      .all(...params);
+    return rows.map((row) => this.mapProposal(row));
+  }
+
+  updateProposal(
+    id: string,
+    patch: {
+      status: ProposalStatus;
+      now?: number;
+      verifiedMetrics?: Record<string, number>;
+      metricDelta?: Record<string, number>;
+      verificationNote?: string;
+    },
+  ): ProposalRecord | null {
+    const existing = this.getProposal(id);
+    if (!existing) return null;
+    const now = patch.now ?? Date.now();
+    const approvedAt = patch.status === "approved" ? now : (existing.approvedAt ?? null);
+    const appliedAt = patch.status === "applied" ? now : (existing.appliedAt ?? null);
+    const verifiedAt = patch.status === "verified" ? now : (existing.verifiedAt ?? null);
+    const rejectedAt = patch.status === "rejected" ? now : (existing.rejectedAt ?? null);
+    this.db
+      .query(
+        `UPDATE proposals
+         SET status = ?, updated_at = ?,
+             approved_at = ?, applied_at = ?, verified_at = ?, rejected_at = ?,
+             verified_metrics_json = COALESCE(?, verified_metrics_json),
+             metric_delta_json = COALESCE(?, metric_delta_json),
+             verification_note = COALESCE(?, verification_note)
+         WHERE id = ?`,
+      )
+      .run(
+        patch.status,
+        now,
+        approvedAt,
+        appliedAt,
+        verifiedAt,
+        rejectedAt,
+        patch.verifiedMetrics ? JSON.stringify(patch.verifiedMetrics) : null,
+        patch.metricDelta ? JSON.stringify(patch.metricDelta) : null,
+        patch.verificationNote ?? null,
+        id,
+      );
+    return this.getProposal(id);
   }
 
   close(): void {

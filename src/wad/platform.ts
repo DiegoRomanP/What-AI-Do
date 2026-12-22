@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-export type WadPlatform = "pi" | "claude" | "opencode" | "codex" | "generic";
+export type WadPlatform = "pi" | "claude" | "opencode" | "codex" | "antigravity" | "generic";
 
 export interface WadDetection {
   platform: WadPlatform;
@@ -13,6 +13,7 @@ const ENV_MARKERS: Array<{ platform: WadPlatform; vars: string[] }> = [
   { platform: "claude", vars: ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] },
   { platform: "opencode", vars: ["OPENCODE", "OPENCODE_BIN", "OPENCODE_SESSION"] },
   { platform: "codex", vars: ["CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID"] },
+  { platform: "antigravity", vars: ["ANTIGRAVITY_CLI", "AGY_HOME"] },
 ];
 
 const DIR_MARKERS: Array<{ platform: WadPlatform; dir: string }> = [
@@ -101,6 +102,12 @@ export function wadPaths(projectDir: string, platform: WadPlatform): WadPaths {
       commandsDir = join(projectDir, ".codex", "prompts", "wad");
       hooksPath = join(projectDir, ".codex", "hooks", "wad-hook.ts");
       notes.push("Codex usa prompts en .codex/prompts/wad; el cableado de hooks es experimental.");
+      break;
+    case "antigravity":
+      agentsDir = null;
+      commandsDir = null;
+      hooksPath = join(projectDir, ".agents", "hooks.json");
+      notes.push("Antigravity usa hooks en .agents/hooks.json y skills en .agents/skills.");
       break;
     case "generic":
       notes.push("Plataforma genérica: solo se instalan skills en .agents/skills (sin agentes, comandos ni hooks nativos).");

@@ -40,7 +40,7 @@ export const PROCESS_METRIC_KEYS: Array<keyof ProcessMetrics> = [
 
 const VALID_KINDS: ProposalKind[] = ["agent", "skill", "hook"];
 const VALID_STATUSES: LedgerStatus[] = ["proposed", "applied", "verified", "rejected"];
-const VALID_PLATFORMS: WadPlatform[] = ["pi", "claude", "opencode", "codex", "generic"];
+const VALID_PLATFORMS: WadPlatform[] = ["pi", "claude", "opencode", "codex", "antigravity", "generic"];
 const ALLOWED_TRANSITIONS: Record<LedgerStatus, LedgerStatus[]> = {
   proposed: ["applied", "rejected"],
   applied: ["verified", "rejected"],

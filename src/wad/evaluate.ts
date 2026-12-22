@@ -2,7 +2,7 @@
 import { evaluateWad } from "./evaluator";
 import type { WadPlatform } from "./platform";
 
-const VALID_PLATFORMS: WadPlatform[] = ["pi", "claude", "opencode", "codex", "generic"];
+const VALID_PLATFORMS: WadPlatform[] = ["pi", "claude", "opencode", "codex", "antigravity", "generic"];
 
 function getFlag(args: string[], name: string): string | undefined {
   const idx = args.indexOf(name);

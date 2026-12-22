@@ -26,8 +26,10 @@ import type {
   ToolCallPayload,
   TraceEventInput,
 } from "../graph/types";
+import { packageRoot } from "../paths";
 import type { TraceBus } from "../store/bus";
 import type { TraceStore } from "../store/sqlite";
+import { handleProposalRoutes } from "./proposalRoutes";
 import { analyzeProcesses } from "../wad/analyzer";
 import { detectWadPlatform } from "../wad/platform";
 import {
@@ -410,7 +412,7 @@ function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
 export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
   const { store, bus, port, authToken } = options;
   const host = options.host ?? "127.0.0.1";
-  const webDistDir = resolve(options.webDistDir ?? join(process.cwd(), "dist", "web"));
+  const webDistDir = resolve(options.webDistDir ?? join(packageRoot(), "dist", "web"));
 
   let boundUrl = options.publicUrl ?? `http://${host}:${port}`;
   const getViewerBaseUrl = () => options.publicUrl ?? boundUrl;
@@ -664,6 +666,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
         return handleMcpRequest(req);
       }
 
+      const proposalResponse = await handleProposalRoutes({ store, bus, url, req });
+      if (proposalResponse) {
+        return proposalResponse;
+      }
+
       // REST API: list or create sessions
       if (pathname === "/api/sessions" && req.method === "GET") {
         return Response.json({ sessions: store.listSessions(100) });
@@ -781,6 +788,19 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
               notifyAncestors(created.id, { kind: "session_created", session: created });
             }
             sessionId = created.id;
+          }
+        }
+
+        if (body.session?.prompt) {
+          const updatedPrompt = store.setSessionPromptIfEmpty(
+            sessionId,
+            redactSecrets(body.session.prompt),
+          );
+          if (updatedPrompt) {
+            const refreshed = store.getSession(sessionId);
+            if (refreshed) {
+              bus.publish({ kind: "session_updated", sessionId, data: refreshed });
+            }
           }
         }
 

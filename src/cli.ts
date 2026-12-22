@@ -12,6 +12,7 @@ import { installWad } from "./wad/install";
 import { evaluateWad } from "./wad/evaluator";
 import { analyzeProcesses } from "./wad/analyzer";
 import { loadLearningLedger, recordProposalInLedger } from "./wad/ledger";
+import { defaultDbPath } from "./paths";
 import { TraceBus } from "./store/bus";
 import { TraceStore } from "./store/sqlite";
 
@@ -34,7 +35,7 @@ async function main() {
   const dbPath =
     getFlag(args, "--db") ??
     process.env.WHAT_AI_DO_DB ??
-    join(process.cwd(), ".what-ai-do", "traces.db");
+    defaultDbPath();
   const port = Number(getFlag(args, "--port") ?? process.env.WHAT_AI_DO_PORT ?? 4317);
   const host = getFlag(args, "--host") ?? process.env.WHAT_AI_DO_HOST ?? "127.0.0.1";
   const authToken = getFlag(args, "--token") ?? process.env.WHAT_AI_DO_TOKEN ?? undefined;
@@ -283,8 +284,7 @@ async function main() {
         console.error("Missing value for --db");
         process.exit(1);
       }
-      const analyzeDbPath =
-        dbFlag ?? (projectFlag ? join(projectDir, ".what-ai-do", "traces.db") : dbPath);
+      const analyzeDbPath = dbFlag ?? dbPath;
       if (!existsSync(analyzeDbPath)) {
         console.error(`Trace database not found: ${analyzeDbPath}`);
         process.exit(1);
