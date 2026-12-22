@@ -507,6 +507,18 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
       "Los hooks de Codex son experimentales: .codex/hooks/wad-hook.ts se instala como script autónomo y no se modifica .codex/config.toml.",
     );
     recordArtifact(target);
+  } else if (platform === "antigravity") {
+    const hooksConfigPath = join(projectDir, ".agents", "hooks.json");
+    if (existsSync(hooksConfigPath)) {
+      actions.push({
+        kind: "skip",
+        path: hooksConfigPath,
+        description: "Antigravity hooks.json already exists; left untouched",
+      });
+      recordArtifact(hooksConfigPath);
+    } else {
+      notes.push("Antigravity usa .agents/hooks.json; configúralo con what-ai-do setup --provider antigravity --scope project.");
+    }
   } else {
     notes.push("Plataforma genérica: sin agente, comandos ni hooks; solo skills project-scoped.");
   }

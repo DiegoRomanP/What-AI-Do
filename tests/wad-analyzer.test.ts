@@ -742,6 +742,48 @@ describe("wad analyzer proposals", () => {
     expect(agentSpec?.fingerprint).toBe(fingerprint);
   });
 
+  test("infers antigravity platform from session events even when .pi directory exists", () => {
+    const { projectDir, store } = makeFixture();
+    mkdirSync(join(projectDir, ".pi"), { recursive: true });
+    const session = store.createSession({
+      id: "sess-ag-platform",
+      title: "Antigravity session",
+      agentName: "antigravity",
+      workspaceRoot: projectDir,
+      timestamp: nextTs(),
+      source: "antigravity-hook",
+    });
+    store.appendEvent(session.id, {
+      type: "command",
+      source: "antigravity-hook",
+      timestamp: nextTs(),
+      durationMs: SLOW_STEP_THRESHOLD_MS + 1000,
+      payload: {
+        command: "bun test",
+        cwd: ".",
+        exitCode: 0,
+        stdout: "ok",
+        stderr: "",
+        status: "ok",
+      },
+    });
+
+    const report = analyzeProcesses({
+      store,
+      projectDir,
+      sessionId: session.id,
+      includeHooksLog: false,
+      now: "2026-01-03T00:00:00.000Z",
+    });
+
+    expect(report.proposals.length).toBeGreaterThan(0);
+    for (const proposal of report.proposals) {
+      expect(proposal.targetPlatform).toBe("antigravity");
+      expect(proposal.suggestedArtifactPath.startsWith(".agents/")).toBe(true);
+      expect(proposal.suggestedArtifactPath.startsWith(".pi/")).toBe(false);
+    }
+  });
+
   test("scopes proposal artifact paths to each platform and codex agent format", () => {
     const { projectDir, store } = makeFixture();
     const session = createSession(store, projectDir, { id: "sess-platform" });

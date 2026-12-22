@@ -28,7 +28,6 @@ import {
 import type { TraceBus } from "../store/bus";
 import type { TraceStore } from "../store/sqlite";
 import { analyzeProcesses } from "../wad/analyzer";
-import { detectWadPlatform } from "../wad/platform";
 
 export interface McpServerDeps {
   store: TraceStore;
@@ -699,18 +698,14 @@ export function createMcpServer({
             ? resolve(sessionWorkspace)
             : undefined;
         const detectDir = projectDir ?? effectiveWorkspace;
-        const platform = detectDir
-          ? detectWadPlatform({ cwd: detectDir }).platform
-          : "generic";
         const report = analyzeProcesses({
           store,
           sessionId,
           lastN,
           workspaceRoot: effectiveWorkspace,
-          projectDir,
+          projectDir: detectDir,
           includeChildren: true,
           includeHooksLog,
-          platform,
         });
         return jsonContent(report);
       } catch (err) {

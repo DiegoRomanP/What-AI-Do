@@ -13,8 +13,50 @@ const ENV_MARKERS: Array<{ platform: WadPlatform; vars: string[] }> = [
   { platform: "claude", vars: ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] },
   { platform: "opencode", vars: ["OPENCODE", "OPENCODE_BIN", "OPENCODE_SESSION"] },
   { platform: "codex", vars: ["CODEX_HOME", "CODEX_SANDBOX", "CODEX_THREAD_ID"] },
-  { platform: "antigravity", vars: ["ANTIGRAVITY_CLI", "AGY_HOME"] },
+  {
+    platform: "antigravity",
+    vars: [
+      "ANTIGRAVITY_AGENT",
+      "ANTIGRAVITY_CONVERSATION_ID",
+      "ANTIGRAVITY_APP_DATA_DIR",
+      "ANTIGRAVITY_PROJECT_ID",
+      "ANTIGRAVITY_TRAJECTORY_ID",
+      "ANTIGRAVITY_CLI",
+      "AGY_HOME",
+    ],
+  },
 ];
+
+const SOURCE_TO_PLATFORM: Partial<Record<string, WadPlatform>> = {
+  "antigravity-hook": "antigravity",
+  "claude-hook": "claude",
+  "claude-hook-child": "claude",
+  "codex-hook": "codex",
+  "opencode-plugin": "opencode",
+  "pi-bridge": "pi",
+  "pi-bridge-child": "pi",
+};
+
+export function platformFromSession(
+  session: { agentName?: string },
+  events?: Array<{ source?: string }>,
+): WadPlatform | undefined {
+  if (events) {
+    const inferred = new Set<WadPlatform>();
+    for (const event of events) {
+      const mapped = event.source ? SOURCE_TO_PLATFORM[event.source] : undefined;
+      if (mapped) inferred.add(mapped);
+    }
+    if (inferred.size === 1) return inferred.values().next().value;
+  }
+  const agent = session.agentName?.trim().toLowerCase() ?? "";
+  if (agent.startsWith("antigravity")) return "antigravity";
+  if (agent.startsWith("claude")) return "claude";
+  if (agent.startsWith("codex")) return "codex";
+  if (agent.startsWith("opencode")) return "opencode";
+  if (agent === "pi" || agent.startsWith("pi-")) return "pi";
+  return undefined;
+}
 
 const DIR_MARKERS: Array<{ platform: WadPlatform; dir: string }> = [
   { platform: "pi", dir: ".pi" },

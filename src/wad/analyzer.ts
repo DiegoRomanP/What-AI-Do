@@ -5,7 +5,7 @@ import { isSensitivePath, redactSecrets } from "../capture/redaction";
 import type { TraceEvent, TraceSession } from "../graph/types";
 import type { TraceStore } from "../store/sqlite";
 import { computeMetricDelta, createProposalFingerprint, loadLearningLedger } from "./ledger";
-import { detectWadPlatform, wadPaths, type WadPlatform } from "./platform";
+import { detectWadPlatform, platformFromSession, wadPaths, type WadPlatform } from "./platform";
 import type {
   BaselineComparison,
   FrictionCategory,
@@ -1320,14 +1320,21 @@ function sortSessions(sessions: TraceSession[]): TraceSession[] {
   );
 }
 
+function inferPlatformFromSessions(
+  sessions: TraceSession[],
+  getEvents: (sessionId: string) => TraceEvent[],
+): WadPlatform | undefined {
+  const inferred = new Set<WadPlatform>();
+  for (const session of sessions) {
+    const detected = platformFromSession(session, getEvents(session.id));
+    if (detected) inferred.add(detected);
+  }
+  return inferred.size === 1 ? inferred.values().next().value : undefined;
+}
+
 export function analyzeProcesses(options: AnalyzeProcessOptions): ProcessAnalysisReport {
   const { store } = options;
   const projectDir = options.projectDir;
-  const platform =
-    options.platform ??
-    (projectDir
-      ? detectWadPlatform({ cwd: projectDir }).platform
-      : "generic");
   const includeChildren = options.includeChildren ?? true;
   const includeHooksLog = options.includeHooksLog ?? true;
 
@@ -1396,6 +1403,11 @@ export function analyzeProcesses(options: AnalyzeProcessOptions): ProcessAnalysi
     return events;
   };
   for (const session of selectedSessions) getEvents(session.id);
+
+  const platform =
+    options.platform ??
+    inferPlatformFromSessions(selectedSessions, getEvents) ??
+    (projectDir ? detectWadPlatform({ cwd: projectDir }).platform : "generic");
 
   const core = analyzeSessionsCore(selectedSessions, allRaw, getEvents);
   const metrics: ProcessMetrics = { ...core.metrics };

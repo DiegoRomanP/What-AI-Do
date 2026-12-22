@@ -195,14 +195,14 @@ function checkCommands(projectDir: string, platform: WadPlatform): WadCheck {
     return pass(id, label, "Extensión de Pi con wad:improve y wad:review válida.");
   }
 
-  if (platform === "generic") {
+  if (platform === "generic" || platform === "antigravity") {
     const improve = join(paths.skillsDir, "wad-improve", "SKILL.md");
     const review = join(paths.skillsDir, "wad-review", "SKILL.md");
     const missing: string[] = [];
     if (!nonEmptyFile(improve)) missing.push(".agents/skills/wad-improve/SKILL.md");
     if (!nonEmptyFile(review)) missing.push(".agents/skills/wad-review/SKILL.md");
     if (missing.length > 0) return fail(id, label, `Faltan skills: ${missing.join(", ")}`);
-    return pass(id, label, "Plataforma generic: los comandos se cubren mediante las skills wad-improve y wad-review.");
+    return pass(id, label, `Plataforma ${platform}: los comandos se cubren mediante las skills wad-improve y wad-review.`);
   }
 
   const commandsDir = paths.commandsDir as string;
@@ -234,12 +234,12 @@ function checkAgents(projectDir: string, platform: WadPlatform): WadCheck {
   const label = "Agentes project-scoped";
   const paths = wadPaths(projectDir, platform);
 
-  if (platform === "generic") {
+  if (platform === "generic" || platform === "antigravity") {
     const improve = join(paths.skillsDir, "wad-improve", "SKILL.md");
     if (existsSync(improve)) {
-      return pass(id, label, "Plataforma generic sin agentes nativos; se apoya en la skill wad-improve.");
+      return pass(id, label, `Plataforma ${platform} sin agentes nativos; se apoya en la skill wad-improve.`);
     }
-    return fail(id, label, "Plataforma generic sin agentes nativos y falta la skill wad-improve.");
+    return fail(id, label, `Plataforma ${platform} sin agentes nativos y falta la skill wad-improve.`);
   }
 
   const agentsDir = paths.agentsDir as string;
@@ -352,6 +352,41 @@ function checkHooks(projectDir: string, platform: WadPlatform): WadCheck {
     const genericError = validateHookSet(projectDir, genericHooks);
     if (genericError) return fail(id, label, `Hook inválido: ${genericError}`);
     return pass(id, label, "Plataforma generic sin hooks nativos.");
+  }
+
+  if (platform === "antigravity") {
+    const hooksConfigPath = paths.hooksPath as string;
+    const raw = readText(hooksConfigPath);
+    if (raw === undefined) return fail(id, label, `Falta .agents/hooks.json: ${hooksConfigPath}`);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return fail(id, label, ".agents/hooks.json no es JSON válido.");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return fail(id, label, ".agents/hooks.json debe ser un objeto JSON.");
+    }
+    const record = parsed as Record<string, unknown>;
+    const hasHooksObject =
+      record.hooks !== undefined &&
+      record.hooks !== null &&
+      typeof record.hooks === "object" &&
+      !Array.isArray(record.hooks);
+    const hasNamespacedObject = Object.values(record).some(
+      (value) => value !== null && typeof value === "object" && !Array.isArray(value),
+    );
+    if (!hasHooksObject && !hasNamespacedObject) {
+      return fail(id, label, ".agents/hooks.json debe declarar el objeto hooks o un namespace de hooks.");
+    }
+    const antigravityHooks = collectHookFiles(join(projectDir, ".agents", "hooks"));
+    const antigravityError = validateHookSet(projectDir, antigravityHooks);
+    if (antigravityError) return fail(id, label, `Hook inválido: ${antigravityError}`);
+    return pass(
+      id,
+      label,
+      `Configuración .agents/hooks.json válida y ${antigravityHooks.length} hook(s) sin escribir fuera del proyecto.`,
+    );
   }
 
   if (platform === "pi" || platform === "opencode") {

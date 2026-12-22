@@ -33,7 +33,6 @@ import { ExternalChangeWatcher } from "../store/externalChanges";
 import type { TraceStore } from "../store/sqlite";
 import { handleProposalRoutes } from "./proposalRoutes";
 import { analyzeProcesses } from "../wad/analyzer";
-import { detectWadPlatform } from "../wad/platform";
 import {
   buildAuthCookieHeader,
   constantTimeEquals,
@@ -943,9 +942,6 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
               lastN,
               includeChildren: true,
               projectDir: session.workspaceRoot,
-              platform: session.workspaceRoot
-                ? detectWadPlatform({ cwd: session.workspaceRoot }).platform
-                : "pi",
             });
             return Response.json(report);
           } catch (err) {

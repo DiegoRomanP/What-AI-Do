@@ -337,7 +337,7 @@ async function main() {
     }
     const projectDir = projectFlag ?? process.cwd();
     const platformFlag = getFlag(args, "--platform");
-    const validPlatforms: WadPlatform[] = ["pi", "claude", "opencode", "codex", "generic"];
+    const validPlatforms: WadPlatform[] = ["pi", "claude", "opencode", "codex", "antigravity", "generic"];
     if (hasFlag(args, "--platform") && (!platformFlag || !validPlatforms.includes(platformFlag as WadPlatform))) {
       console.error(`Unknown wad platform: ${platformFlag ?? "(missing)"} (use ${validPlatforms.join("|")})`);
       process.exit(1);
@@ -432,9 +432,6 @@ async function main() {
         process.exit(1);
       }
 
-      const platform =
-        (platformFlag as WadPlatform | undefined) ??
-        detectWadPlatform({ cwd: projectDir }).platform;
       const store = new TraceStore(analyzeDbPath);
       let exitCode = 0;
       try {
@@ -443,8 +440,12 @@ async function main() {
           sessionId,
           lastN,
           projectDir,
-          platform,
+          platform: platformFlag as WadPlatform | undefined,
         });
+        const platform =
+          (platformFlag as WadPlatform | undefined) ??
+          report.proposals[0]?.targetPlatform ??
+          detectWadPlatform({ cwd: projectDir }).platform;
 
         let ledgerSummary:
           | {

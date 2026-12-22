@@ -141,6 +141,11 @@ describe("detectWadPlatform", () => {
       [{ CODEX_HOME: "/tmp/codex" }, "codex", "env:CODEX_HOME"],
       [{ CODEX_SANDBOX: "1" }, "codex", "env:CODEX_SANDBOX"],
       [{ CODEX_THREAD_ID: "t" }, "codex", "env:CODEX_THREAD_ID"],
+      [{ ANTIGRAVITY_AGENT: "1" }, "antigravity", "env:ANTIGRAVITY_AGENT"],
+      [{ ANTIGRAVITY_CONVERSATION_ID: "abc" }, "antigravity", "env:ANTIGRAVITY_CONVERSATION_ID"],
+      [{ ANTIGRAVITY_APP_DATA_DIR: "/tmp/ag" }, "antigravity", "env:ANTIGRAVITY_APP_DATA_DIR"],
+      [{ ANTIGRAVITY_PROJECT_ID: "p1" }, "antigravity", "env:ANTIGRAVITY_PROJECT_ID"],
+      [{ ANTIGRAVITY_TRAJECTORY_ID: "t1" }, "antigravity", "env:ANTIGRAVITY_TRAJECTORY_ID"],
     ];
     for (const [env, platform, evidence] of cases) {
       const result = detectWadPlatform({ env, cwd: makeTempProject() });
@@ -178,6 +183,15 @@ describe("detectWadPlatform", () => {
     const agentsResult = detectWadPlatform({ env: {}, cwd: agentsOnly });
     expect(agentsResult.platform).toBe("generic");
     expect(agentsResult.evidence).toContain("dir:.agents");
+
+    const piAndAg = makeTempProject();
+    mkdirSync(join(piAndAg, ".pi"), { recursive: true });
+    const agDetected = detectWadPlatform({
+      env: { ANTIGRAVITY_AGENT: "1" },
+      cwd: piAndAg,
+    });
+    expect(agDetected.platform).toBe("antigravity");
+    expect(agDetected.evidence).toContain("env:ANTIGRAVITY_AGENT");
   });
 });
 
@@ -1138,6 +1152,43 @@ describe("WAD hardening regressions", () => {
     );
     const evaluation = evaluateWad({ projectDir, platform: "pi" });
     expect(evaluation.checks.find((c) => c.id === "secrets")?.status).toBe("fail");
+  });
+
+  test("supports antigravity install, evaluation, idempotency, and CLI --platform antigravity", () => {
+    const projectDir = makeTempProject();
+    writeProjectFile(
+      projectDir,
+      ".agents/hooks.json",
+      JSON.stringify({ "what-ai-do": { PostToolUse: [] } }, null, 2),
+    );
+    writeProjectFile(projectDir, ".agents/skills/find-skills/SKILL.md", "---\nname: find-skills\n---\n");
+    writeProjectFile(
+      projectDir,
+      "docs/wad/process-report.md",
+      "sessionId: 7424c712-b56b-48fc-861b-50c4f2b824eb\nsrc/cli.ts command tool_call\nPropuesta (kind: skill): wad-failure-triage.\n",
+    );
+
+    const installed = installWad({ projectDir, platform: "antigravity", repoRoot: REPO_ROOT });
+    expect(installed.platform).toBe("antigravity");
+
+    const evaluation = evaluateWad({ projectDir, platform: "antigravity" });
+    expect(evaluation.platform).toBe("antigravity");
+    expect(evaluation.passedAll).toBe(true);
+    expect(evaluation.passed).toBe(9);
+
+    const cliEval = runWadCli([
+      "wad",
+      "evaluate",
+      "--project",
+      projectDir,
+      "--platform",
+      "antigravity",
+      "--json",
+    ]);
+    expect(cliEval.exitCode).toBe(0);
+    const cliJson = JSON.parse(cliEval.stdout) as { platform: string; passedAll: boolean };
+    expect(cliJson.platform).toBe("antigravity");
+    expect(cliJson.passedAll).toBe(true);
   });
 
   test("hook validation rejects Bun.write to absolute paths outside the project", () => {
