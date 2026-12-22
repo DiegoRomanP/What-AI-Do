@@ -24,7 +24,7 @@ const SKILL_PATHS = {
 
 const DESCRIPTIONS = {
   improve:
-    "Mejora el proceso del agente actual con subagentes, skills y hooks a nivel de proyecto.",
+    "Analiza las trazas del proyecto y guarda una propuesta de mejora con evidencia para tu aprobación.",
   review:
     "Revisa en solo lectura el proceso del agente actual y propone una única mejora concreta.",
 } as const;
