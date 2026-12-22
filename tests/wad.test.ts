@@ -1081,6 +1081,40 @@ describe("wad analyze CLI", () => {
     },
     30000,
   );
+
+  test(
+    "wad detect and wad analyze succeed with read-only HOME and project-local DB fallback",
+    () => {
+      const projectDir = makeTempProject();
+      const dbPath = join(projectDir, ".what-ai-do", "traces.db");
+      const sessionId = seedAnalyzeStore(dbPath, projectDir);
+      const env = {
+        ...process.env,
+        HOME: "/dev/null/ro-home",
+        WHAT_AI_DO_HOME: "",
+        WHAT_AI_DO_DB: "",
+      };
+
+      const detect = Bun.spawnSync(
+        [process.execPath, "run", join(REPO_ROOT, "src/cli.ts"), "wad", "detect", "--project", projectDir, "--json"],
+        { cwd: REPO_ROOT, env, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(detect.exitCode).toBe(0);
+      expect(new TextDecoder().decode(detect.stderr)).not.toMatch(/EROFS|EACCES/);
+      const detectJson = JSON.parse(new TextDecoder().decode(detect.stdout)) as { platform: string };
+      expect(typeof detectJson.platform).toBe("string");
+
+      const analyze = Bun.spawnSync(
+        [process.execPath, "run", join(REPO_ROOT, "src/cli.ts"), "wad", "analyze", "--project", projectDir, "--json"],
+        { cwd: REPO_ROOT, env, stdout: "pipe", stderr: "pipe" },
+      );
+      expect(analyze.exitCode).toBe(0);
+      expect(new TextDecoder().decode(analyze.stderr)).not.toMatch(/EROFS|EACCES/);
+      const analyzeJson = JSON.parse(new TextDecoder().decode(analyze.stdout)) as { analyzedSessions: string[] };
+      expect(analyzeJson.analyzedSessions).toContain(sessionId);
+    },
+    30000,
+  );
 });
 
 describe("WAD hardening regressions", () => {

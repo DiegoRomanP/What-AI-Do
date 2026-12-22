@@ -36,20 +36,25 @@ function hasFlag(args: string[], name: string): boolean {
   return args.includes(name);
 }
 
+function resolveDbPath(args: string[], opts?: { create?: boolean }): string {
+  return (
+    getFlag(args, "--db") ??
+    process.env.WHAT_AI_DO_DB ??
+    defaultDbPath(opts)
+  );
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const command = args[0];
 
-  const dbPath =
-    getFlag(args, "--db") ??
-    process.env.WHAT_AI_DO_DB ??
-    defaultDbPath();
   const port = Number(getFlag(args, "--port") ?? process.env.WHAT_AI_DO_PORT ?? 4317);
   const host = getFlag(args, "--host") ?? process.env.WHAT_AI_DO_HOST ?? "127.0.0.1";
   const authToken = getFlag(args, "--token") ?? process.env.WHAT_AI_DO_TOKEN ?? undefined;
   const publicUrl = getFlag(args, "--public-url") ?? process.env.WHAT_AI_DO_PUBLIC_URL ?? undefined;
 
   if (command === "--stdio" || hasFlag(args, "--stdio")) {
+    const dbPath = resolveDbPath(args);
     const store = new TraceStore(dbPath);
     const bus = new TraceBus();
     let httpServer: ReturnType<typeof startHttpServer> | null = null;
@@ -81,6 +86,7 @@ async function main() {
   }
 
   if (command === "serve" || !command || command.startsWith("--")) {
+    const dbPath = resolveDbPath(args);
     const store = new TraceStore(dbPath);
     const bus = new TraceBus();
     const watchDir = getFlag(args, "--watch") ?? process.env.WHAT_AI_DO_WATCH;
@@ -140,7 +146,7 @@ async function main() {
       url: getFlag(args, "--url"),
       token: authToken,
       projectDir: getFlag(args, "--project"),
-      dbPath,
+      dbPath: resolveDbPath(args, { create: false }),
     });
     if (hasFlag(args, "--json")) {
       console.log(JSON.stringify(report, null, 2));
@@ -213,7 +219,7 @@ async function main() {
     const asJson = hasFlag(args, "--json");
 
     if (subcommand === "list") {
-      const store = new TraceStore(dbPath);
+      const store = new TraceStore(resolveDbPath(args, { create: false }));
       try {
         const proposals = store.listProposals(workspaceRoot);
         if (asJson) {
@@ -237,7 +243,7 @@ async function main() {
         process.exit(1);
       }
       const nextStatus = subcommand === "approve" ? "approved" : "rejected";
-      const store = new TraceStore(dbPath);
+      const store = new TraceStore(resolveDbPath(args));
       try {
         const existing = store.getProposal(id);
         if (!existing) {
@@ -412,7 +418,15 @@ async function main() {
         console.error("Missing value for --db");
         process.exit(1);
       }
-      const analyzeDbPath = dbFlag ?? dbPath;
+      const explicitDb = dbFlag ?? process.env.WHAT_AI_DO_DB;
+      let analyzeDbPath: string;
+      if (explicitDb) {
+        analyzeDbPath = explicitDb;
+      } else {
+        const homeDb = defaultDbPath({ create: false });
+        const projectDb = join(resolve(projectDir), ".what-ai-do", "traces.db");
+        analyzeDbPath = existsSync(homeDb) ? homeDb : existsSync(projectDb) ? projectDb : homeDb;
+      }
       if (!existsSync(analyzeDbPath)) {
         console.error(`Trace database not found: ${analyzeDbPath}`);
         process.exit(1);
