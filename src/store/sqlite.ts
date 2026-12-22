@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import type {
   EventPayloadMap,
   EventSource,
+  EventState,
   EventType,
   FileEditPayload,
   SessionEndPayload,
@@ -55,6 +56,7 @@ interface EventRow {
   parent_tool_call_id: string | null;
   timestamp: number;
   duration_ms: number | null;
+  state: EventState | null;
   content_hash: string | null;
   payload_json: string;
 }
@@ -155,6 +157,7 @@ export class TraceStore {
         parent_tool_call_id TEXT,
         timestamp INTEGER NOT NULL,
         duration_ms INTEGER,
+        state TEXT,
         content_hash TEXT,
         payload_json TEXT NOT NULL,
         FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -182,6 +185,16 @@ export class TraceStore {
     }
     this.db.run("CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id)");
     this.db.run("CREATE INDEX IF NOT EXISTS idx_sessions_run ON sessions(parent_session_id, run_id)");
+
+    const eventColumns = new Set(
+      this.db
+        .query<{ name: string }, []>("PRAGMA table_info(events)")
+        .all()
+        .map((col) => col.name),
+    );
+    if (!eventColumns.has("state")) {
+      this.db.run("ALTER TABLE events ADD COLUMN state TEXT");
+    }
     this.db.run(`
       CREATE TABLE IF NOT EXISTS proposals (
         id TEXT PRIMARY KEY,
@@ -247,6 +260,7 @@ export class TraceStore {
       parentToolCallId: row.parent_tool_call_id ?? undefined,
       timestamp: row.timestamp,
       durationMs: row.duration_ms ?? undefined,
+      state: row.state ?? undefined,
       payload: JSON.parse(row.payload_json) as EventPayloadMap[EventType],
     };
   }
@@ -447,48 +461,183 @@ export class TraceStore {
     }
 
     const timestamp = input.timestamp ?? Date.now();
+    const isRunning = input.state === "running";
+
+    let contentHash: string | null = null;
+    if (input.type === "file_edit" && !isRunning) {
+      contentHash = (input.payload as FileEditPayload).contentHash ?? null;
+    }
 
     if (input.toolCallId) {
-      const candidates = this.db
-        .query<EventRow, [string, string, EventType]>(
-          "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND type = ?",
-        )
-        .all(sessionId, input.toolCallId, input.type);
-      const inputPath =
-        input.payload && typeof input.payload === "object" && "path" in input.payload
-          ? String((input.payload as { path?: unknown }).path ?? "")
-          : "";
-      for (const candidate of candidates) {
-        const parsed = JSON.parse(candidate.payload_json) as { path?: unknown };
-        const candidatePath = typeof parsed.path === "string" ? parsed.path : "";
-        if (candidatePath === inputPath) {
-          return this.mapEvent(candidate) as TraceEvent<T>;
+      if (isRunning) {
+        const existingFinished = this.db
+          .query<EventRow, [string, string]>(
+            "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND (state IS NULL OR state != 'running') ORDER BY seq ASC LIMIT 1",
+          )
+          .get(sessionId, input.toolCallId);
+        if (existingFinished) {
+          return this.mapEvent(existingFinished) as TraceEvent<T>;
+        }
+        const existingRunning = this.db
+          .query<EventRow, [string, string]>(
+            "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND state = 'running' ORDER BY seq ASC LIMIT 1",
+          )
+          .get(sessionId, input.toolCallId);
+        if (existingRunning) {
+          return this.mapEvent(existingRunning) as TraceEvent<T>;
+        }
+      } else {
+        const runningRow = this.db
+          .query<EventRow, [string, string]>(
+            "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND state = 'running' ORDER BY seq ASC LIMIT 1",
+          )
+          .get(sessionId, input.toolCallId);
+
+        if (runningRow) {
+          if (contentHash) {
+            const recent = this.db
+              .query<EventRow, [string, string, string, number, number]>(
+                `SELECT * FROM events
+                 WHERE session_id = ? AND id != ? AND type = 'file_edit' AND content_hash = ?
+                   AND (state IS NULL OR state != 'running')
+                   AND timestamp BETWEEN ? AND ?
+                 ORDER BY seq DESC LIMIT 1`,
+              )
+              .get(
+                sessionId,
+                runningRow.id,
+                contentHash,
+                timestamp - HASH_DEDUPE_WINDOW_MS,
+                timestamp + HASH_DEDUPE_WINDOW_MS,
+              );
+            if (recent) {
+              const delTx = this.db.transaction(() => {
+                this.db.query("DELETE FROM events WHERE id = ?").run(runningRow.id);
+                this.db
+                  .query("UPDATE sessions SET event_count = MAX(event_count - 1, 0) WHERE id = ?")
+                  .run(sessionId);
+              });
+              delTx();
+              return this.mapEvent(recent) as TraceEvent<T>;
+            }
+          }
+
+          const durationMs =
+            input.durationMs ?? Math.max(0, timestamp - runningRow.timestamp);
+          const payloadJson = JSON.stringify(input.payload);
+          const updTx = this.db.transaction(() => {
+            this.db
+              .query(
+                `UPDATE events
+                 SET type = ?,
+                     source = ?,
+                     turn_index = COALESCE(?, turn_index),
+                     parent_tool_call_id = COALESCE(?, parent_tool_call_id),
+                     duration_ms = ?,
+                     state = ?,
+                     content_hash = ?,
+                     payload_json = ?
+                 WHERE id = ?`,
+              )
+              .run(
+                input.type,
+                input.source,
+                input.turnIndex ?? null,
+                input.parentToolCallId ?? null,
+                durationMs,
+                input.state ?? null,
+                contentHash,
+                payloadJson,
+                runningRow.id,
+              );
+
+            let addDelta = 0;
+            let delDelta = 0;
+            let filesEditedDelta = 0;
+            if (input.type === "file_edit" && input.state !== "interrupted") {
+              const payload = input.payload as FileEditPayload;
+              addDelta = payload.additions ?? 0;
+              delDelta = payload.deletions ?? 0;
+              filesEditedDelta = 1;
+            }
+
+            this.db
+              .query(
+                `UPDATE sessions
+                 SET updated_at = ?,
+                     files_edited = files_edited + ?,
+                     total_additions = total_additions + ?,
+                     total_deletions = total_deletions + ?
+                 WHERE id = ?`,
+              )
+              .run(timestamp, filesEditedDelta, addDelta, delDelta, sessionId);
+
+            if (input.type === "subagent") {
+              const payload = input.payload as { runId?: string };
+              if (payload.runId) {
+                this.db
+                  .query(
+                    `UPDATE sessions SET origin_tool_call_id = ?
+                     WHERE parent_session_id = ? AND run_id = ? AND origin_tool_call_id IS NULL`,
+                  )
+                  .run(input.toolCallId ?? null, sessionId, payload.runId);
+              }
+            }
+          });
+          updTx();
+
+          return {
+            id: runningRow.id,
+            sessionId,
+            seq: runningRow.seq,
+            type: input.type,
+            source: input.source,
+            turnIndex: input.turnIndex ?? runningRow.turn_index ?? undefined,
+            toolCallId: input.toolCallId,
+            parentToolCallId: input.parentToolCallId ?? runningRow.parent_tool_call_id ?? undefined,
+            timestamp: runningRow.timestamp,
+            durationMs,
+            state: input.state,
+            payload: input.payload,
+          };
+        }
+
+        const candidates = this.db
+          .query<EventRow, [string, string, EventType]>(
+            "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND type = ? AND (state IS NULL OR state != 'running')",
+          )
+          .all(sessionId, input.toolCallId, input.type);
+        const inputPath =
+          input.payload && typeof input.payload === "object" && "path" in input.payload
+            ? String((input.payload as { path?: unknown }).path ?? "")
+            : "";
+        for (const candidate of candidates) {
+          const parsed = JSON.parse(candidate.payload_json) as { path?: unknown };
+          const candidatePath = typeof parsed.path === "string" ? parsed.path : "";
+          if (candidatePath === inputPath) {
+            return this.mapEvent(candidate) as TraceEvent<T>;
+          }
         }
       }
     }
 
-    // 2) Deduplicate file_edit events by contentHash within 2 seconds
-    let contentHash: string | null = null;
-    if (input.type === "file_edit") {
-      const payload = input.payload as FileEditPayload;
-      contentHash = payload.contentHash ?? null;
-      if (contentHash) {
-        const recent = this.db
-          .query<EventRow, [string, string, number, number]>(
-            `SELECT * FROM events
-             WHERE session_id = ? AND type = 'file_edit' AND content_hash = ?
-               AND timestamp BETWEEN ? AND ?
-             ORDER BY seq DESC LIMIT 1`,
-          )
-          .get(
-            sessionId,
-            contentHash,
-            timestamp - HASH_DEDUPE_WINDOW_MS,
-            timestamp + HASH_DEDUPE_WINDOW_MS,
-          );
-        if (recent) {
-          return this.mapEvent(recent) as TraceEvent<T>;
-        }
+    if (input.type === "file_edit" && contentHash && !isRunning) {
+      const recent = this.db
+        .query<EventRow, [string, string, number, number]>(
+          `SELECT * FROM events
+           WHERE session_id = ? AND type = 'file_edit' AND content_hash = ?
+             AND (state IS NULL OR state != 'running')
+             AND timestamp BETWEEN ? AND ?
+           ORDER BY seq DESC LIMIT 1`,
+        )
+        .get(
+          sessionId,
+          contentHash,
+          timestamp - HASH_DEDUPE_WINDOW_MS,
+          timestamp + HASH_DEDUPE_WINDOW_MS,
+        );
+      if (recent) {
+        return this.mapEvent(recent) as TraceEvent<T>;
       }
     }
 
@@ -508,8 +657,8 @@ export class TraceStore {
         .query(
           `INSERT INTO events (
             id, session_id, seq, type, source, turn_index,
-            tool_call_id, parent_tool_call_id, timestamp, duration_ms, content_hash, payload_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            tool_call_id, parent_tool_call_id, timestamp, duration_ms, state, content_hash, payload_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           id,
@@ -522,6 +671,7 @@ export class TraceStore {
           input.parentToolCallId ?? null,
           timestamp,
           input.durationMs ?? null,
+          input.state ?? null,
           contentHash,
           payloadJson,
         );
@@ -529,7 +679,7 @@ export class TraceStore {
       let addDelta = 0;
       let delDelta = 0;
       let filesEditedDelta = 0;
-      if (input.type === "file_edit") {
+      if (input.type === "file_edit" && !isRunning) {
         const payload = input.payload as FileEditPayload;
         addDelta = payload.additions ?? 0;
         delDelta = payload.deletions ?? 0;
@@ -548,8 +698,6 @@ export class TraceStore {
         )
         .run(timestamp, filesEditedDelta, addDelta, delDelta, sessionId);
 
-      // Late binding: parent bridge emitted the subagent spawn result, link any
-      // already-registered child session that is still missing its anchor.
       if (input.type === "subagent" && input.toolCallId) {
         const payload = input.payload as { runId?: string };
         if (payload.runId) {
@@ -575,8 +723,23 @@ export class TraceStore {
       parentToolCallId: input.parentToolCallId,
       timestamp,
       durationMs: input.durationMs,
+      state: input.state,
       payload: input.payload,
     };
+  }
+
+  interruptRunningEvents(sessionId: string): number {
+    const result = this.db
+      .query(
+        "UPDATE events SET state = 'interrupted' WHERE session_id = ? AND state = 'running'",
+      )
+      .run(sessionId);
+    return Number(result.changes ?? 0);
+  }
+
+  getDataVersion(): number {
+    const row = this.db.query<{ data_version: number }, []>("PRAGMA data_version").get();
+    return Number(row?.data_version ?? 0);
   }
 
   endSession(
@@ -587,6 +750,8 @@ export class TraceStore {
   ): TraceSession | null {
     const existing = this.getSession(sessionId);
     if (!existing) return null;
+
+    this.interruptRunningEvents(sessionId);
 
     this.appendEvent(sessionId, {
       type: "session_end",

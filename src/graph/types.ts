@@ -22,6 +22,8 @@ export type EventSource =
 
 export type SessionStatus = "active" | "completed" | "failed" | "stopped";
 
+export type EventState = "running" | "interrupted";
+
 export interface DiffLine {
   kind: "add" | "del" | "context";
   oldLine: number | null;
@@ -135,6 +137,7 @@ export interface TraceEvent<T extends EventType = EventType> {
   parentToolCallId?: string;
   timestamp: number;
   durationMs?: number;
+  state?: EventState;
   payload: EventPayloadMap[T];
 }
 
@@ -147,6 +150,7 @@ export interface TraceEventInput<T extends EventType = EventType> {
   parentToolCallId?: string;
   timestamp?: number;
   durationMs?: number;
+  state?: EventState;
   payload: EventPayloadMap[T];
 }
 
@@ -190,6 +194,7 @@ export interface GraphNode {
   phaseId?: string;
   badgeCount: number;
   status?: "ok" | "error";
+  state?: EventState;
   stats?: {
     additions?: number;
     deletions?: number;

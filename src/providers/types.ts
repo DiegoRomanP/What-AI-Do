@@ -6,6 +6,7 @@ export type HookPhase =
   | "prompt"
   | "pre"
   | "post"
+  | "turn_stop"
   | "session_start"
   | "session_end"
   | "subagent_start"

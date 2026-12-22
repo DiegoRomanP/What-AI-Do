@@ -15,6 +15,7 @@ import { exportToExcalidraw } from "../graph/excalidraw";
 import type {
   CommandPayload,
   EventSource,
+  EventState,
   EventType,
   ExplorePayload,
   FileEditPayload,
@@ -28,6 +29,7 @@ import type {
 } from "../graph/types";
 import { packageRoot } from "../paths";
 import type { TraceBus } from "../store/bus";
+import { ExternalChangeWatcher } from "../store/externalChanges";
 import type { TraceStore } from "../store/sqlite";
 import { handleProposalRoutes } from "./proposalRoutes";
 import { analyzeProcesses } from "../wad/analyzer";
@@ -164,11 +166,14 @@ interface RawIngestEvent {
   parentToolCallId?: string;
   timestamp?: number;
   durationMs?: number;
+  state?: EventState;
   payload: Record<string, unknown>;
 }
 
 function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
   const source: EventSource = raw.source ?? "pi-bridge";
+  const state: EventState | undefined =
+    raw.state === "running" || raw.state === "interrupted" ? raw.state : undefined;
   const base = {
     source,
     turnIndex: raw.turnIndex,
@@ -176,6 +181,7 @@ function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
     parentToolCallId: raw.parentToolCallId,
     timestamp: raw.timestamp,
     durationMs: raw.durationMs,
+    ...(state ? { state } : {}),
   };
 
   switch (raw.type) {
@@ -416,6 +422,13 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
   let boundUrl = options.publicUrl ?? `http://${host}:${port}`;
   const getViewerBaseUrl = () => options.publicUrl ?? boundUrl;
+  const externalWatcher = new ExternalChangeWatcher({
+    getVersion: () => store.getDataVersion(),
+    onChange: () => {
+      bus.publish({ kind: "session_updated", sessionId: "*", data: { external: true } });
+    },
+    intervalMs: 500,
+  });
 
   // Per-session MCP Streamable HTTP transports
   type McpSession = {
@@ -805,6 +818,13 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
         }
 
         const normalized = normalizeIngestEvent(body.event);
+        if (normalized.state === "running" && !normalized.toolCallId) {
+          return Response.json({
+            ok: true,
+            sessionId,
+            skipped: true,
+          });
+        }
         if (normalized.type === "session_end") {
           const updated = store.endSession(
             sessionId,
@@ -845,18 +865,21 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
       // Global SSE stream for session list updates
       if (pathname === "/api/stream" && req.method === "GET") {
         let unsubscribe: (() => void) | null = null;
+        let detachExternal: (() => void) | null = null;
         let keepAlive: ReturnType<typeof setInterval> | null = null;
         const encoder = new TextEncoder();
 
         const stream = new ReadableStream({
           start(controller) {
             controller.enqueue(encoder.encode(": connected\n\n"));
+            detachExternal = externalWatcher.attach();
             unsubscribe = bus.subscribeAll((msg) => {
               const frame = `event: ${msg.kind}\ndata: ${JSON.stringify(msg)}\n\n`;
               try {
                 controller.enqueue(encoder.encode(frame));
               } catch {
                 unsubscribe?.();
+                detachExternal?.();
               }
             });
             keepAlive = setInterval(() => {
@@ -864,11 +887,13 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
                 controller.enqueue(encoder.encode(": ping\n\n"));
               } catch {
                 if (keepAlive) clearInterval(keepAlive);
+                detachExternal?.();
               }
             }, 25_000);
           },
           cancel() {
             unsubscribe?.();
+            detachExternal?.();
             if (keepAlive) clearInterval(keepAlive);
           },
         });
@@ -1001,6 +1026,17 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           });
         }
 
+        if (subRoute === "interrupt" && req.method === "POST") {
+          const updated = store.interruptRunningEvents(sessionId);
+          if (updated > 0) {
+            const refreshed = store.getSession(sessionId);
+            if (refreshed) {
+              bus.publish({ kind: "session_updated", sessionId, data: refreshed });
+            }
+          }
+          return Response.json({ ok: true, updated });
+        }
+
         if (subRoute === "end" && req.method === "POST") {
           const body = (await req.json().catch(() => ({}))) as Partial<SessionEndPayload>;
           const updated = store.endSession(
@@ -1019,18 +1055,21 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
         if (subRoute === "stream" && req.method === "GET") {
           let unsubscribe: (() => void) | null = null;
+          let detachExternal: (() => void) | null = null;
           let keepAlive: ReturnType<typeof setInterval> | null = null;
           const encoder = new TextEncoder();
 
           const stream = new ReadableStream({
             start(controller) {
               controller.enqueue(encoder.encode(": connected\n\n"));
+              detachExternal = externalWatcher.attach();
               unsubscribe = bus.subscribe(sessionId, (msg) => {
                 const frame = `event: trace\ndata: ${JSON.stringify(msg)}\n\n`;
                 try {
                   controller.enqueue(encoder.encode(frame));
                 } catch {
                   unsubscribe?.();
+                  detachExternal?.();
                 }
               });
               keepAlive = setInterval(() => {
@@ -1038,11 +1077,13 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
                   controller.enqueue(encoder.encode(": ping\n\n"));
                 } catch {
                   if (keepAlive) clearInterval(keepAlive);
+                  detachExternal?.();
                 }
               }, 25_000);
             },
             cancel() {
               unsubscribe?.();
+              detachExternal?.();
               if (keepAlive) clearInterval(keepAlive);
             },
           });
@@ -1074,6 +1115,7 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
     url: boundUrl,
     port: resolvedPort,
     stop: () => {
+      externalWatcher.stop();
       for (const session of mcpSessions.values()) {
         session.transport.close().catch(() => {});
         session.server.close().catch(() => {});
