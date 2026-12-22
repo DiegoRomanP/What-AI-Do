@@ -942,7 +942,7 @@ describe("wad analyze CLI", () => {
       const dbPath = join(projectDir, ".what-ai-do", "traces.db");
       const sessionId = seedAnalyzeStore(dbPath, projectDir);
 
-      const jsonRun = runWadCli(["wad", "analyze", "--project", projectDir, "--json"]);
+      const jsonRun = runWadCli(["wad", "analyze", "--project", projectDir, "--db", dbPath, "--json"]);
       expect(jsonRun.exitCode).toBe(0);
       const report = JSON.parse(jsonRun.stdout) as {
         analyzedSessions: string[];
@@ -960,7 +960,7 @@ describe("wad analyze CLI", () => {
         expect(proposal.evidenceIds.length).toBeGreaterThan(0);
       }
 
-      const readableRun = runWadCli(["wad", "analyze", "--project", projectDir]);
+      const readableRun = runWadCli(["wad", "analyze", "--project", projectDir, "--db", dbPath]);
       expect(readableRun.exitCode).toBe(0);
       expect(readableRun.stdout).toContain("platform:");
       expect(readableRun.stdout).toContain("metrics:");
@@ -975,6 +975,8 @@ describe("wad analyze CLI", () => {
         "analyze",
         "--project",
         projectDir,
+        "--db",
+        dbPath,
         "--record-ledger",
         "--json",
       ]);
@@ -1002,6 +1004,8 @@ describe("wad analyze CLI", () => {
         "analyze",
         "--project",
         projectDir,
+        "--db",
+        dbPath,
         "--record-ledger",
         "--json",
       ]);

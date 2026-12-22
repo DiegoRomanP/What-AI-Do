@@ -98,9 +98,9 @@ describe("doctor", () => {
       expect(checkStatus(report, "http-health")).toBe("ok");
       expect(checkById(report, "http-health")?.message).toContain("authRequired: false");
       expect(checkStatus(report, "http-mcp")).toBe("ok");
-      expect(checkById(report, "http-mcp")?.details?.tools).toHaveLength(15);
+      expect(checkById(report, "http-mcp")?.details?.tools).toHaveLength(19);
       expect(checkStatus(report, "stdio-mcp")).toBe("ok");
-      expect(checkById(report, "stdio-mcp")?.details?.tools).toHaveLength(15);
+      expect(checkById(report, "stdio-mcp")?.details?.tools).toHaveLength(19);
       expect(checkStatus(report, "pi-config-project")).toBe("ok");
       expect(checkStatus(report, "pi-config-user")).toBe("ok");
       expect(checkStatus(report, "pi-mcp-cache")).toBe("ok");
