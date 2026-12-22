@@ -438,6 +438,31 @@ describe("wad analyzer friction detectors", () => {
     expect(e1.seq).toBeLessThan(envRead.seq);
   });
 
+  test("ignores unknown paths when counting redundant reads", () => {
+    const { projectDir, store } = makeFixture();
+    const session = createSession(store, projectDir, { id: "sess-unknown-reads" });
+    for (let i = 0; i < 5; i += 1) {
+      addRead(store, session.id, "unknown");
+    }
+    for (let i = 0; i < 3; i += 1) {
+      addRead(store, session.id, "src/real.ts");
+    }
+
+    const report = analyzeProcesses({
+      store,
+      projectDir,
+      platform: "antigravity",
+      sessionId: session.id,
+      includeHooksLog: false,
+      now: "2026-01-03T00:00:00.000Z",
+    });
+
+    expect(report.metrics.redundantReads).toBe(1);
+    const redundant = findingsByCategory(report, "redundant_read", session.id);
+    expect(redundant.length).toBe(1);
+    expect(redundant[0].evidence.paths).toEqual(["src/real.ts"]);
+  });
+
   test("detects tool errors and slow steps with duration threshold", () => {
     const { projectDir, store } = makeFixture();
     const session = createSession(store, projectDir, { id: "sess-tools" });

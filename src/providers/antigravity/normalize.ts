@@ -109,15 +109,32 @@ function mapPhase(eventName: string): HookPhase | null {
   }
 }
 
+function normalizeAntigravityArgs(rawArgs: Record<string, unknown>): Record<string, unknown> {
+  const args: Record<string, unknown> = { ...rawArgs };
+  if (typeof args.path !== "string" || !args.path.trim()) {
+    const mappedPath = pickString(rawArgs, ["Path", "TargetFile", "AbsolutePath", "file_path", "filePath"]);
+    if (mappedPath) args.path = mappedPath;
+  }
+  if (typeof args.command !== "string" || !args.command.trim()) {
+    const mappedCommand = pickString(rawArgs, ["CommandLine", "cmd"]);
+    if (mappedCommand) args.command = mappedCommand;
+  }
+  if (typeof args.offset !== "number" || !Number.isFinite(args.offset)) {
+    const mappedOffset = pickNumber(rawArgs, ["StartLine", "start_line"]);
+    if (mappedOffset !== undefined) args.offset = mappedOffset;
+  }
+  return args;
+}
+
 export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
   const obj = asRecord(raw);
   if (!obj) return null;
 
-  const eventName = pickString(obj, ["hookEvent", "event", "hook_event_name", "eventName"]) ?? "";
+  const eventName = pickString(obj, ["hookEventName", "hookEvent", "event", "hook_event_name", "eventName"]) ?? "";
   const phase = mapPhase(eventName);
   if (!phase) return null;
 
-  const sessionId = pickString(obj, ["sessionId", "session_id"]) ?? "antigravity-session";
+  const sessionId = pickString(obj, ["conversationId", "sessionId", "session_id"]) ?? "antigravity-session";
   const parentSessionId = pickString(obj, ["parentSessionId", "parent_session_id"]);
   const cwd = pickString(obj, ["cwd", "workspaceRoot"]) ?? process.cwd();
   const model = pickString(obj, ["model"]);
@@ -157,7 +174,7 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
       (toolCall ? pickString(toolCall, ["name", "toolName"]) : undefined) ??
       pickString(obj, ["toolName", "tool_name"]) ??
       "tool";
-    const args =
+    const rawArgs =
       (toolCall ? asRecord(toolCall.args) ?? asRecord(toolCall.input) : undefined) ??
       asRecord(obj.args) ??
       asRecord(obj.tool_input) ??
@@ -166,7 +183,7 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
     result.tool = {
       kind: classifyToolKind(toolName),
       name: toolName,
-      args,
+      args: normalizeAntigravityArgs(rawArgs),
     };
 
     if (phase === "post") {

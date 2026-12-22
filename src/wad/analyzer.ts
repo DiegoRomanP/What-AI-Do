@@ -382,14 +382,13 @@ function analyzeSessionsCore(
       );
     }
 
-    // 3. Redundant reads: same file read >= 3 times.
     const readsByPath = new Map<string, TraceEvent[]>();
     for (const event of readEvents) {
-      const path = eventPath(event);
-      if (!path) continue;
-      const group = readsByPath.get(path) ?? [];
+      const trimmed = eventPath(event)?.trim();
+      if (!trimmed || trimmed.toLowerCase() === "unknown") continue;
+      const group = readsByPath.get(trimmed) ?? [];
       group.push(event);
-      readsByPath.set(path, group);
+      readsByPath.set(trimmed, group);
     }
     for (const [path, reads] of readsByPath) {
       if (reads.length < 3) continue;

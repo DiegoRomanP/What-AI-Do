@@ -133,7 +133,13 @@ export function resolveToolPath(
   args: Record<string, unknown>,
   cwd: string,
 ): string | undefined {
-  const raw = args.path ?? args.file_path ?? args.filePath;
+  const raw =
+    args.path ??
+    args.file_path ??
+    args.filePath ??
+    args.Path ??
+    args.TargetFile ??
+    args.AbsolutePath;
   if (typeof raw !== "string" || !raw.trim()) return undefined;
   return isAbsolute(raw) ? raw : resolve(cwd, raw);
 }

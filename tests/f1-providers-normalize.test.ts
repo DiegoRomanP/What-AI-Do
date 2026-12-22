@@ -85,6 +85,39 @@ describe("F1 provider normalizers contract", () => {
     expect(JSON.parse(antigravityHookResponse({ hookEvent: "postToolUse" }))).toEqual({});
   });
 
+  test("antigravity normalizes PascalCase args, hookEventName, and conversationId", () => {
+    const read = normalizeAntigravityHook({
+      hookEventName: "PostToolUse",
+      conversationId: "conv-123",
+      cwd: "/tmp/proj",
+      toolCall: {
+        id: "tc-1",
+        name: "read_file",
+        args: { Path: "/tmp/proj/src/a.ts", StartLine: 10 },
+      },
+      result: { output: "file contents" },
+    });
+    expect(read?.sessionId).toBe("conv-123");
+    expect(read?.phase).toBe("post");
+    expect(read?.tool?.kind).toBe("read");
+    expect(read?.tool?.args.path).toBe("/tmp/proj/src/a.ts");
+    expect(read?.tool?.args.offset).toBe(10);
+
+    const cmd = normalizeAntigravityHook({
+      hookEventName: "PostToolUse",
+      conversationId: "conv-123",
+      cwd: "/tmp/proj",
+      toolCall: {
+        id: "tc-2",
+        name: "run_command",
+        args: { CommandLine: "bun test" },
+      },
+      result: { output: "ok", exitCode: 0 },
+    });
+    expect(cmd?.tool?.kind).toBe("command");
+    expect(cmd?.tool?.args.command).toBe("bun test");
+  });
+
   test("codex parseApplyPatchFiles parses add, update, and delete entries", () => {
     const fixture = loadFixture("codex", "file-edit") as { tool_input: { patch: string } };
     const files = parseApplyPatchFiles(fixture.tool_input.patch);
@@ -271,6 +304,61 @@ describe("F1 hook-cli reliability", () => {
       );
       expect(true).toBe(true);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("handleHookPayload records real path and command from Antigravity PascalCase args", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "what-ai-do-f1-ag-"));
+    const store = new TraceStore(":memory:");
+    const bus = new TraceBus();
+    const srv = startHttpServer({ store, bus, port: 0, host: "127.0.0.1" });
+    const options = {
+      serverUrl: srv.url,
+      source: "antigravity-hook" as const,
+      provider: "antigravity" as const,
+      snapshotDir: join(dir, ".snaps"),
+    };
+
+    try {
+      await handleHookPayload(
+        {
+          hookEventName: "PostToolUse",
+          conversationId: "ag-pascal-sess",
+          cwd: dir,
+          toolCall: {
+            id: "ag-r1",
+            name: "read_file",
+            args: { Path: join(dir, "src/real.ts"), StartLine: 5 },
+          },
+          result: { output: "content" },
+        },
+        options,
+      );
+      await handleHookPayload(
+        {
+          hookEventName: "PostToolUse",
+          conversationId: "ag-pascal-sess",
+          cwd: dir,
+          toolCall: {
+            id: "ag-c1",
+            name: "run_command",
+            args: { CommandLine: "bun test" },
+          },
+          result: { output: "ok", exitCode: 0 },
+        },
+        options,
+      );
+
+      const events = store.getSessionEvents("ag-pascal-sess");
+      const readEv = events.find((e) => e.type === "file_read");
+      const cmdEv = events.find((e) => e.type === "command");
+      expect((readEv?.payload as { path: string }).path).toBe("src/real.ts");
+      expect((readEv?.payload as { lineStart?: number }).lineStart).toBe(5);
+      expect((cmdEv?.payload as { command: string }).command).toBe("bun test");
+    } finally {
+      srv.stop();
+      store.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });
