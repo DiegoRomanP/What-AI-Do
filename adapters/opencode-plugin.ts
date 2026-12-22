@@ -158,6 +158,111 @@ export function handleOpencodeSessionEvent(
   }
 }
 
+export function handleOpencodeToolBefore(
+  input: unknown,
+  options: OpencodeAdapterOptions,
+): void {
+  try {
+    const inObj = asRecord(input);
+    if (!inObj) return;
+    const sessionId = pickString([inObj], ["sessionID", "sessionId", "session_id"]);
+    const callID = pickString([inObj], ["callID", "callId", "call_id", "id"]);
+    if (!sessionId || !callID) return;
+
+    const toolName = pickString([inObj], ["tool", "toolName", "name"]) ?? "tool";
+    const lower = toolName.toLowerCase();
+    const args = asRecord(inObj.args) ?? {};
+    const cwd = options.cwd ?? process.cwd();
+    const link = sessionLinks.get(sessionId);
+    const isChild = Boolean(link?.parentSessionId);
+    const source: EventSource = "opencode-plugin";
+    const sessionMeta = {
+      title: `OpenCode · ${basename(cwd)}`,
+      agentName: isChild ? `opencode-${link?.agent ?? "subagent"}` : "opencode",
+      workspaceRoot: cwd,
+      source,
+      ...(link?.parentSessionId ? { parentSessionId: link.parentSessionId } : {}),
+      ...(isChild && link?.agentType ? { agentType: link.agentType } : {}),
+    };
+
+    const queue = queueFor(options);
+    const emit = (type: string, payload: Record<string, unknown>): void => {
+      queue.post("/api/ingest", {
+        sessionId,
+        session: sessionMeta,
+        event: {
+          type,
+          source,
+          toolCallId: callID,
+          state: "running",
+          timestamp: Date.now(),
+          payload,
+        },
+      });
+    };
+
+    if (lower === "read") {
+      const target = resolveToolPath(args, cwd);
+      emit("file_read", {
+        path: target ? displayPath(target, cwd) : String(args.path ?? "unknown"),
+      });
+      return;
+    }
+
+    if (lower === "write" || lower === "edit" || lower === "apply_patch" || lower === "patch") {
+      const target = resolveToolPath(args, cwd);
+      const targetPath = target
+        ? displayPath(target, cwd)
+        : typeof args.path === "string"
+          ? args.path
+          : "unknown";
+      emit("file_edit", {
+        path: targetPath,
+        changeType: "modify",
+        summary: `${toolName} ${targetPath}`,
+        diffHunks: [],
+        additions: 0,
+        deletions: 0,
+      });
+      return;
+    }
+
+    if (lower === "glob" || lower === "grep" || lower === "list" || lower === "ls") {
+      const target = resolveToolPath(args, cwd) ?? cwd;
+      emit("explore", {
+        path: displayPath(target, cwd),
+        action: lower === "grep" ? "grep" : lower === "list" || lower === "ls" ? "list" : "find",
+        pattern: typeof args.pattern === "string" ? args.pattern : undefined,
+        entries: [],
+        totalCount: 0,
+      });
+      return;
+    }
+
+    if (lower === "bash" || lower === "shell") {
+      emit("command", {
+        command: typeof args.command === "string" ? args.command : "",
+        cwd,
+        status: "ok",
+      });
+      return;
+    }
+
+    if (lower === "task" || lower === "agent" || lower === "subagent") {
+      const info = extractSubagentSpawnInfo(args, "", false);
+      emit("subagent", { ...info, status: "running" });
+      return;
+    }
+
+    emit("tool_call", {
+      toolName,
+      args,
+      status: "ok",
+    });
+  } catch {
+  }
+}
+
 export function handleOpencodeToolAfter(
   input: unknown,
   output: unknown,
@@ -338,6 +443,10 @@ export function server(options?: OpencodePluginOptions) {
       handleOpencodeSessionEvent(arg, adapterOptions);
       return undefined;
     },
+    "tool.execute.before": async (input: unknown) => {
+      handleOpencodeToolBefore(input, adapterOptions);
+      return undefined;
+    },
     "tool.execute.after": async (input: unknown, output: unknown) => {
       handleOpencodeToolAfter(input, output, adapterOptions);
       return undefined;
@@ -355,6 +464,15 @@ export function setup(ctx: OpencodeV2Context, options?: OpencodePluginOptions) {
       return undefined;
     });
     if (typeof unsubEvent === "function") cleanups.push(unsubEvent);
+  } catch {
+  }
+
+  try {
+    const unsubBefore = ctx?.tool?.hook?.("execute.before", async (input: unknown) => {
+      handleOpencodeToolBefore(input, adapterOptions);
+      return undefined;
+    });
+    if (typeof unsubBefore === "function") cleanups.push(unsubBefore);
   } catch {
   }
 

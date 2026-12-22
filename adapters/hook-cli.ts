@@ -276,6 +276,15 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
     return;
   }
 
+  if (normalized.phase === "turn_stop") {
+    await postJson(
+      authOptions,
+      `/api/sessions/${encodeURIComponent(normalized.sessionId)}/interrupt`,
+      {},
+    );
+    return;
+  }
+
   if (normalized.phase === "session_end") {
     await postIngest(authOptions, {
       sessionId: normalized.sessionId,
@@ -304,6 +313,79 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         ? { ...readSafeFile(target), startedAt: Date.now() }
         : { existed: false, path: "", startedAt: Date.now() };
       writeFileSync(snapPath, JSON.stringify(snap), "utf8");
+
+      const { tool, cwd, sessionId, callId } = normalized;
+      let startType = "tool_call";
+      let startPayload: Record<string, unknown>;
+      if (tool.kind === "subagent") {
+        const info = extractSubagentSpawnInfo(tool.args, "", false);
+        startType = "subagent";
+        startPayload = { ...info, status: "running" };
+      } else if (tool.kind === "edit") {
+        const relPath = target
+          ? displayPath(target, cwd)
+          : String(tool.args.file_path ?? tool.args.path ?? "unknown");
+        startType = "file_edit";
+        startPayload = {
+          path: relPath,
+          changeType: "modify",
+          summary: `${tool.name} ${relPath}`,
+          diffHunks: [],
+          additions: 0,
+          deletions: 0,
+        };
+      } else if (tool.kind === "read") {
+        const readTarget = resolveToolPath(tool.args, cwd);
+        startType = "file_read";
+        startPayload = {
+          path: readTarget
+            ? displayPath(readTarget, cwd)
+            : String(tool.args.file_path ?? tool.args.path ?? "unknown"),
+          lineStart: typeof tool.args.offset === "number" ? tool.args.offset : undefined,
+        };
+      } else if (tool.kind === "explore") {
+        const exploreTarget = resolveToolPath(tool.args, cwd);
+        const lowerTool = tool.name.toLowerCase();
+        startType = "explore";
+        startPayload = {
+          path: exploreTarget ? displayPath(exploreTarget, cwd) : ".",
+          action:
+            lowerTool === "grep"
+              ? "grep"
+              : lowerTool === "ls" || lowerTool === "list"
+                ? "list"
+                : "find",
+          pattern: typeof tool.args.pattern === "string" ? tool.args.pattern : undefined,
+          entries: [],
+          totalCount: 0,
+        };
+      } else if (tool.kind === "command") {
+        startType = "command";
+        startPayload = {
+          command: String(tool.args.command ?? ""),
+          cwd,
+          status: "ok",
+        };
+      } else {
+        startType = "tool_call";
+        startPayload = {
+          toolName: tool.name || "tool",
+          args: tool.args,
+          status: "ok",
+        };
+      }
+
+      await postIngest(authOptions, {
+        sessionId,
+        session: sessionMeta,
+        event: {
+          type: startType,
+          source: eventSource,
+          toolCallId: callId,
+          state: "running",
+          payload: startPayload,
+        },
+      });
     }
     return;
   }

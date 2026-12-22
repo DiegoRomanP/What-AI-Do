@@ -239,7 +239,9 @@ function analyzeSessionsCore(
   const acc = emptyAccumulator();
 
   for (const session of sessions) {
-    const events = [...getEvents(session.id)].sort((a, b) => a.seq - b.seq);
+    const events = [...getEvents(session.id)]
+      .filter((event) => !event.state)
+      .sort((a, b) => a.seq - b.seq);
     const commandEvents = events.filter((event) => event.type === "command");
     const editEvents = events.filter((event) => event.type === "file_edit");
     const readEvents = events.filter((event) => event.type === "file_read");

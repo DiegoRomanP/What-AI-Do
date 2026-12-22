@@ -177,6 +177,7 @@ function mapPhase(eventName: string): HookPhase | null {
     case "SubagentStop":
       return "subagent_stop";
     case "Stop":
+      return "turn_stop";
     default:
       return null;
   }

@@ -155,6 +155,7 @@ export function buildImprovementBrief(options: BuildBriefOptions): ImprovementBr
   }
   for (const session of selectedSessions) {
     for (const event of options.store.getSessionEvents(session.id)) {
+      if (event.state) continue;
       if (event.type === "file_edit" || event.type === "file_read") {
         const payload = event.payload as { path?: unknown };
         if (typeof payload.path === "string" && payload.path.length > 0) {

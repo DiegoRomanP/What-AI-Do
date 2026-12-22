@@ -297,7 +297,9 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
 
   pi.on("tool_execution_start", (event, ctx) => {
     try {
-      const toolCallId = String(event?.toolCallId ?? crypto.randomUUID());
+      const rawCallId = event?.toolCallId;
+      const hasCallId = typeof rawCallId === "string" && rawCallId.trim().length > 0;
+      const toolCallId = hasCallId ? rawCallId.trim() : crypto.randomUUID();
       const toolName = String(event?.toolName ?? "tool");
       const args = (event?.args && typeof event.args === "object"
         ? (event.args as Record<string, unknown>)
@@ -320,6 +322,89 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
       }
 
       pendingTools.set(toolCallId, pending);
+
+      if (
+        hasCallId &&
+        !(lower.startsWith("log_") || lower === "start_session" || lower === "end_session")
+      ) {
+        if (
+          lower === "subagent_spawn" ||
+          lower === "subagent" ||
+          lower === "task" ||
+          lower === "agent"
+        ) {
+          const spawnInfo = extractSubagentSpawnInfo(args, "", false);
+          emitEvent({
+            type: "subagent",
+            toolCallId,
+            state: "running",
+            payload: { ...spawnInfo, status: "running" },
+          });
+        } else if (lower === "ls" || lower === "find" || lower === "grep") {
+          const target = resolveToolPath(args, cwd) ?? cwd;
+          emitEvent({
+            type: "explore",
+            toolCallId,
+            state: "running",
+            payload: {
+              path: displayPath(target, cwd),
+              action: lower === "ls" ? "list" : lower,
+              pattern: typeof args.pattern === "string" ? args.pattern : undefined,
+              entries: [],
+              totalCount: 0,
+            },
+          });
+        } else if (lower === "read") {
+          const target = resolveToolPath(args, cwd) ?? String(args.path ?? "");
+          const offset = typeof args.offset === "number" ? args.offset : undefined;
+          emitEvent({
+            type: "file_read",
+            toolCallId,
+            state: "running",
+            payload: {
+              path: target ? displayPath(target, cwd) : "unknown",
+              lineStart: offset,
+            },
+          });
+        } else if ((lower === "edit" || lower === "write" || lower === "delete") && targetPath) {
+          const relPath = displayPath(targetPath, cwd);
+          emitEvent({
+            type: "file_edit",
+            toolCallId,
+            state: "running",
+            payload: {
+              path: relPath,
+              changeType: lower === "delete" ? "delete" : "modify",
+              summary: `${toolName} ${relPath}`,
+              diffHunks: [],
+              additions: 0,
+              deletions: 0,
+            },
+          });
+        } else if (lower === "bash" || lower === "shell") {
+          emitEvent({
+            type: "command",
+            toolCallId,
+            state: "running",
+            payload: {
+              command: String(args.command ?? ""),
+              cwd,
+              status: "ok",
+            },
+          });
+        } else {
+          emitEvent({
+            type: "tool_call",
+            toolCallId,
+            state: "running",
+            payload: {
+              toolName,
+              args,
+              status: "ok",
+            },
+          });
+        }
+      }
     } catch {
       // ignore
     }
