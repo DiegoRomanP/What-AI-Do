@@ -309,6 +309,16 @@ export class GraphCanvas {
     this.render();
   }
 
+  updateRunningTimers(now = Date.now()): void {
+    const els = this.viewport.querySelectorAll<SVGTextElement>("[data-elapsed-start]");
+    for (const el of els) {
+      const startedAt = Number(el.getAttribute("data-elapsed-start"));
+      if (!Number.isFinite(startedAt)) continue;
+      const elapsedSec = Math.max(0, (now - startedAt) / 1000);
+      el.textContent = `en ejecución · ${elapsedSec.toFixed(1)}s`;
+    }
+  }
+
   setHighlightedEventIds(eventIds: string[]): GraphNode[] {
     this.highlightedNodeIds.clear();
     if (!this.graph || eventIds.length === 0) {
@@ -607,19 +617,25 @@ export class GraphCanvas {
       const dimmed = !this.matchesFilter(node);
       const baseColors =
         node.type === "subagent" ? subagentPalette(node.agentName) : NODE_COLORS[node.type];
-      const colors =
-        node.status === "error"
-          ? { stroke: "#dc2626", fill: "#fee2e2", accent: "#991b1b" }
-          : baseColors;
+      const isRunning = node.state === "running";
+      const isInterrupted = node.state === "interrupted";
+      const colors = isRunning
+        ? { stroke: "#d97706", fill: "#fef3c7", accent: "#b45309" }
+        : isInterrupted
+          ? { stroke: "#64748b", fill: "#f1f5f9", accent: "#475569" }
+          : node.status === "error"
+            ? { stroke: "#dc2626", fill: "#fee2e2", accent: "#991b1b" }
+            : baseColors;
       const nodeStroke = isSelected ? "#2563eb" : isHighlighted ? "#d97706" : colors.stroke;
-      const nodeStrokeWidth = isSelected || isHighlighted ? 3 : 2;
+      const nodeStrokeWidth = isSelected || isHighlighted || isRunning ? 3 : 2;
 
       const group = createSvgEl("g", {
-        class: `graph-node${isSelected ? " selected" : ""}${isHighlighted ? " highlighted" : ""}${dimmed ? " dimmed" : ""}${highlightDimmed ? " highlight-dimmed" : ""}`,
+        class: `graph-node${isSelected ? " selected" : ""}${isHighlighted ? " highlighted" : ""}${isRunning ? " state-running" : ""}${isInterrupted ? " state-interrupted" : ""}${dimmed ? " dimmed" : ""}${highlightDimmed ? " highlight-dimmed" : ""}`,
         "data-node-id": node.id,
+        ...(node.state ? { "data-node-state": node.state } : {}),
         role: "button",
         tabindex: "0",
-        "aria-label": `Step ${node.stepNumber}: ${node.title}`,
+        "aria-label": `Step ${node.stepNumber}: ${node.title}${isRunning ? " (en ejecución)" : isInterrupted ? " (interrupted)" : ""}`,
       });
 
       const hitGroup = createSvgEl("g", { class: "node-hit" });
@@ -651,7 +667,8 @@ export class GraphCanvas {
             hachureGap: 8,
             fillWeight: 1.1,
             strokeWidth: nodeStrokeWidth,
-            strokeLineDash: node.type === "thought" ? [6, 4] : undefined,
+            strokeLineDash:
+              isRunning || isInterrupted || node.type === "thought" ? [6, 4] : undefined,
             roughness: 1.2,
             seed: node.seed,
           }),
@@ -681,6 +698,28 @@ export class GraphCanvas {
       });
       stepText.textContent = `#${node.stepNumber} · ${node.type.replace("_", " ")}`;
       hitGroup.appendChild(stepText);
+
+      if (isRunning) {
+        const runningText = createSvgEl("text", {
+          x: node.x + node.width - 14,
+          y: node.y + 23,
+          class: "node-running-label",
+          "text-anchor": "end",
+          "data-elapsed-start": String(node.timestamp),
+        });
+        const elapsedSec = Math.max(0, (Date.now() - node.timestamp) / 1000);
+        runningText.textContent = `en ejecución · ${elapsedSec.toFixed(1)}s`;
+        hitGroup.appendChild(runningText);
+      } else if (isInterrupted) {
+        const intText = createSvgEl("text", {
+          x: node.x + node.width - 14,
+          y: node.y + 23,
+          class: "node-interrupted-label",
+          "text-anchor": "end",
+        });
+        intText.textContent = "interrupted";
+        hitGroup.appendChild(intText);
+      }
 
       // Collapsed event count pill (×N)
       if (node.badgeCount > 1) {

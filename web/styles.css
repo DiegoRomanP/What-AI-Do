@@ -530,6 +530,45 @@ body {
   background: #fee2e2;
   color: #991b1b;
 }
+.badge.state-running {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px dashed #d97706;
+}
+.badge.state-interrupted {
+  background: #e2e8f0;
+  color: #475569;
+  border: 1px dashed #64748b;
+}
+
+.node-running-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: #b45309;
+}
+
+.node-interrupted-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  fill: #64748b;
+}
+
+@keyframes wad-running-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
+}
+
+.graph-node.state-running .node-hit {
+  animation: wad-running-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graph-node.state-running .node-hit {
+    animation: none;
+  }
+}
 
 .inspector-title {
   margin: 0;

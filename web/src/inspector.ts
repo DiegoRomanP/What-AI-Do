@@ -101,6 +101,11 @@ export class InspectorDrawer {
       `<span class="badge type-${escapeHtml(node.type)}">${escapeHtml(node.type)}</span>`,
       `<span class="badge">${escapeHtml(node.source)}</span>`,
     ];
+    if (node.state === "running") {
+      badges.push(`<span class="badge state-running">en ejecución</span>`);
+    } else if (node.state === "interrupted") {
+      badges.push(`<span class="badge state-interrupted">interrupted</span>`);
+    }
     if (node.status === "error") {
       badges.push(`<span class="badge status-error">error</span>`);
     }

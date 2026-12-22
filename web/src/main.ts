@@ -31,6 +31,8 @@ let sessionEventSource: EventSource | null = null;
 let sessionStreamSessionId: string | null = null;
 let globalEventSource: EventSource | null = null;
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshPending = false;
+let runningTicker: ReturnType<typeof setInterval> | null = null;
 
 const inspector = new InspectorDrawer(
   inspectorEl,
@@ -184,6 +186,16 @@ async function loadGraph(autoFit = false): Promise<void> {
   canvas.setGraph(graph, autoFit);
   renderStats(graph);
 
+  const hasRunning = graph.nodes.some((n) => n.state === "running");
+  if (hasRunning && !runningTicker) {
+    runningTicker = setInterval(() => {
+      canvas.updateRunningTimers();
+    }, 250);
+  } else if (!hasRunning && runningTicker) {
+    clearInterval(runningTicker);
+    runningTicker = null;
+  }
+
   // Keep selected node drawer in sync if still present
   if (selectedNodeId) {
     const stillThere = graph.nodes.find((n) => n.id === selectedNodeId);
@@ -194,9 +206,20 @@ async function loadGraph(autoFit = false): Promise<void> {
 }
 
 function scheduleRefresh(): void {
-  if (refreshTimer) clearTimeout(refreshTimer);
+  if (refreshTimer) {
+    refreshPending = true;
+    return;
+  }
   refreshTimer = setTimeout(() => {
-    void fetchSessions().then(() => loadGraph(false));
+    refreshTimer = null;
+    void fetchSessions()
+      .then(() => loadGraph(false))
+      .finally(() => {
+        if (refreshPending) {
+          refreshPending = false;
+          scheduleRefresh();
+        }
+      });
   }, 110);
 }
 

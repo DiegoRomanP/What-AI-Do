@@ -187,6 +187,7 @@ function buildNodeMeta(events: TraceEvent[]): {
 
 function canCollapse(group: TraceEvent[], next: TraceEvent): boolean {
   const prev = group[group.length - 1];
+  if (prev.state || next.state) return false;
   if (prev.type !== next.type) return false;
   if (prev.type !== "file_read" && prev.type !== "file_edit") return false;
   if (prev.turnIndex !== undefined && next.turnIndex !== undefined && prev.turnIndex !== next.turnIndex) {
@@ -252,6 +253,11 @@ function buildNodesForSession(
     }
 
     const totalDuration = group.reduce((sum, ev) => sum + (ev.durationMs ?? 0), 0);
+    const nodeState = group.some((ev) => ev.state === "running")
+      ? "running"
+      : group.some((ev) => ev.state === "interrupted")
+        ? "interrupted"
+        : undefined;
 
     return {
       id: `node_${first.id}`,
@@ -268,6 +274,7 @@ function buildNodesForSession(
       durationMs: totalDuration > 0 ? totalDuration : undefined,
       badgeCount: group.length,
       status: meta.status,
+      ...(nodeState ? { state: nodeState } : {}),
       stats: meta.stats,
       filePath: meta.filePath,
       sessionId,
