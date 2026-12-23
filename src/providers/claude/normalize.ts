@@ -107,6 +107,7 @@ export function normalizeClaudeHook(raw: unknown): NormalizedHook | null {
   const rawSessionId = pickString(obj, ["session_id", "sessionId"]) ?? "hook-session";
   const agentId = pickString(obj, ["agent_id", "agentId"]);
   const agentType = pickString(obj, ["agent_type", "agentType"]);
+  if (phase === "subagent_stop" && !agentType) return null;
   const isChild =
     Boolean(agentId && agentType) ||
     ((phase === "subagent_start" || phase === "subagent_stop") && Boolean(agentId || agentType));
