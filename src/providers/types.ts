@@ -57,7 +57,7 @@ export interface InstallAction {
 }
 
 export interface ProviderStatus {
-  provider: ProviderId;
+  provider: HarnessId;
   detected: boolean;
   mcpRegistered: boolean;
   hookInstalled: boolean;
