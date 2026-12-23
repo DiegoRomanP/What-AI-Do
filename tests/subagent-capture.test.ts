@@ -216,6 +216,40 @@ describe("hook capture", () => {
     });
   });
 
+  test("a data argument called description is not read as the agent sentence", async () => {
+    await withCapture(async ({ dir, store, claude }) => {
+      await claude({
+        session_id: "desc",
+        cwd: dir,
+        hook_event_name: "PostToolUse",
+        tool_name: "mcp__github__create_issue",
+        tool_use_id: "m1",
+        tool_input: { title: "Bug", description: "## Steps to reproduce" },
+        tool_response: "ok",
+      });
+      expect(payloadsOf(store, "desc", "tool_call")[0].description).toBeUndefined();
+    });
+  });
+
+  test("a failed edit, read or search is shown as failed", async () => {
+    await withCapture(async ({ dir, store, claude }) => {
+      const failed = (tool: string, id: string) => ({
+        session_id: "fail",
+        cwd: dir,
+        hook_event_name: "PostToolUseFailure",
+        tool_name: tool,
+        tool_use_id: id,
+        tool_input: { file_path: join(dir, "missing.ts"), pattern: "x" },
+        error: "String to replace not found",
+      });
+      await claude(failed("Edit", "e1"));
+      await claude(failed("Read", "r1"));
+      await claude(failed("Grep", "g1"));
+      const actions = compileActivity(store.getSessionTree("fail")!).groups.flatMap((g) => g.actions);
+      expect(actions.map((a) => a.status)).toEqual(["error", "error", "error"]);
+    });
+  });
+
   test("keeps the agent description on running and finished actions", async () => {
     await withCapture(async ({ dir, store, antigravity, claude }) => {
       const root = inConversation(dir, "root-conv");

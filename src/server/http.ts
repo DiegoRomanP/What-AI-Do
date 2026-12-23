@@ -178,10 +178,13 @@ interface RawIngestEvent {
 
 const MAX_DESCRIPTION_CHARS = 200;
 
-function withDescription(input: TraceEventInput, description: unknown): TraceEventInput {
-  if (typeof description !== "string" || !description.trim()) return input;
-  const clean = redactSecrets(description.trim()).slice(0, MAX_DESCRIPTION_CHARS);
-  return { ...input, payload: { ...input.payload, description: clean } } as TraceEventInput;
+function withSharedFields(input: TraceEventInput, raw: Record<string, unknown> | undefined): TraceEventInput {
+  const description = typeof raw?.description === "string" ? raw.description.trim() : "";
+  const shared = {
+    ...(description ? { description: redactSecrets(description).slice(0, MAX_DESCRIPTION_CHARS) } : {}),
+    ...(raw?.status === "error" ? { status: "error" } : {}),
+  };
+  return { ...input, payload: { ...input.payload, ...shared } } as TraceEventInput;
 }
 
 function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
@@ -854,10 +857,7 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           }
         }
 
-        const normalized = withDescription(
-          normalizeIngestEvent(body.event),
-          body.event.payload?.description,
-        );
+        const normalized = withSharedFields(normalizeIngestEvent(body.event), body.event.payload);
         if (normalized.state === "running" && !normalized.toolCallId) {
           return Response.json({
             ok: true,

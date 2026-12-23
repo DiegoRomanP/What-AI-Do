@@ -299,7 +299,9 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
     return;
   }
 
-  const description = [normalized.tool?.args.toolSummary, normalized.tool?.args.description].find(
+  const kind = normalized.tool?.kind;
+  const explanation = kind === "command" || kind === "subagent" ? normalized.tool?.args.description : undefined;
+  const description = [normalized.tool?.args.toolSummary, explanation].find(
     (value): value is string => typeof value === "string" && value.trim() !== "",
   );
   const described = description ? { description } : {};
@@ -408,6 +410,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
       ? Math.max(0, Date.now() - snap.startedAt)
       : undefined);
   const status = outcome?.status ?? "ok";
+  const failure = status === "error" ? { status } : {};
   const rawResponse = extractRawResponse(payload);
   const extractedText = outcome?.text ?? extractResultText(rawResponse);
   const fallbackText =
@@ -466,6 +469,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
             diffHunks: [],
             additions: 0,
             deletions: 0,
+            ...failure,
           });
         }
         return;
@@ -480,6 +484,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         before: snap?.existed ? snap.content : undefined,
         after: after.existed ? after.content : undefined,
         summary: `${tool.name} ${displayPath(target, cwd)}`,
+        ...failure,
       });
       return;
     }
@@ -492,6 +497,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         ? displayPath(target, cwd)
         : String(tool.args.file_path ?? tool.args.path ?? "unknown"),
       lineStart: typeof tool.args.offset === "number" ? tool.args.offset : undefined,
+      ...failure,
     });
     return;
   }
@@ -506,6 +512,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
       pattern: typeof tool.args.pattern === "string" ? tool.args.pattern : undefined,
       entries,
       totalCount: entries.length,
+      ...failure,
     });
     return;
   }
