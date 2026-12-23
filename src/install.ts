@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { CLAUDE_EVENTS, CLAUDE_MATCHER_EVENTS } from "./harness/adapters/claude";
 import { detectHarness } from "./harness/detect";
 import { getHarness, listConcreteHarnesses } from "./harness/registry";
 import { shimContent } from "./infra/codecs";
@@ -81,15 +82,6 @@ const HOOK_CLI_PATH = join(ADAPTERS_DIR, "hook-cli.ts");
 const OPENCODE_PLUGIN_PATH = join(ADAPTERS_DIR, "opencode-plugin.ts");
 const CLI_PATH = join(REPO_ROOT, "src", "cli.ts");
 const PI_BEARER_TOKEN_ENV = "WHAT_AI_DO_TOKEN";
-
-const CLAUDE_HOOK_EVENTS = [
-  "PreToolUse",
-  "PostToolUse",
-  "SubagentStart",
-  "SubagentStop",
-  "Stop",
-  "SessionEnd",
-] as const;
 
 interface ResolvedInstallContext {
   homeDir: string;
@@ -353,12 +345,12 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
       {
         kind: "skip",
         path: settingsPath,
-        description: `${reason}; add the hook command manually to settings.hooks for ${CLAUDE_HOOK_EVENTS.join(", ")}: ${command}`,
+        description: `${reason}; add the hook command manually to settings.hooks for ${CLAUDE_EVENTS.join(", ")}: ${command}`,
       },
       ...tokenActions,
     ],
     notes: [
-      `${reason}. Left ${settingsPath} untouched. Configure hooks manually for ${CLAUDE_HOOK_EVENTS.join(", ")} using: ${command}`,
+      `${reason}. Left ${settingsPath} untouched. Configure hooks manually for ${CLAUDE_EVENTS.join(", ")} using: ${command}`,
     ],
   });
 
@@ -399,7 +391,7 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
   let replaced = 0;
   let embeddedToken = false;
 
-  for (const event of CLAUDE_HOOK_EVENTS) {
+  for (const event of CLAUDE_EVENTS) {
     const current = hooks[event];
     if (current !== undefined && !Array.isArray(current)) {
       return skipManual(`Existing Claude settings hooks.${event} is not an array`);
@@ -417,7 +409,7 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
     }
     if (!entries.some((entry) => hookEntryContainsCommand(entry, command))) {
       const hookGroup =
-        event === "PreToolUse" || event === "PostToolUse"
+        (CLAUDE_MATCHER_EVENTS as readonly string[]).includes(event)
           ? { matcher: "*", hooks: [{ type: "command", command }] }
           : { hooks: [{ type: "command", command }] };
       entries.push(hookGroup);
@@ -445,7 +437,7 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
       ],
       notes: [
         ...notes,
-        `All ${CLAUDE_HOOK_EVENTS.length} Claude hook events are already present in ${settingsPath}.`,
+        `All ${CLAUDE_EVENTS.length} Claude hook events are already present in ${settingsPath}.`,
       ],
     };
   }
@@ -474,7 +466,7 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
       {
         kind: "merge",
         path: settingsPath,
-        description: `Merge ${added} Claude hook entr${added === 1 ? "y" : "ies"} (${CLAUDE_HOOK_EVENTS.join(", ")}) into ${scope} settings`,
+        description: `Merge ${added} Claude hook entr${added === 1 ? "y" : "ies"} (${CLAUDE_EVENTS.join(", ")}) into ${scope} settings`,
       },
       ...tokenActions,
     ],

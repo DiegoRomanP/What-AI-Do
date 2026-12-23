@@ -11,6 +11,8 @@ const OPENCODE_PLUGIN_PATH = join(REPO_ROOT, "adapters", "opencode-plugin.ts");
 const CLAUDE_HOOK_EVENTS = [
   "PreToolUse",
   "PostToolUse",
+  "PostToolUseFailure",
+  "UserPromptSubmit",
   "SubagentStart",
   "SubagentStop",
   "Stop",
@@ -105,7 +107,7 @@ describe("installForPlatform", () => {
     expect(second.actions[0].kind).toBe("skip");
   });
 
-  test("claude creates settings.json with all six hook events and absolute hook-cli path", () => {
+  test("claude creates settings.json with every hook event and absolute hook-cli path", () => {
     const { homeDir, projectDir } = makeTempDirs();
     const settingsPath = join(homeDir, ".claude", "settings.json");
 
@@ -133,7 +135,7 @@ describe("installForPlatform", () => {
       const entries = parsed.hooks[event];
       expect(Array.isArray(entries)).toBe(true);
       expect(entries).toHaveLength(1);
-      if (event === "PreToolUse" || event === "PostToolUse") {
+      if (event === "PreToolUse" || event === "PostToolUse" || event === "PostToolUseFailure") {
         expect(entries[0].matcher).toBe("*");
       } else {
         expect(entries[0].matcher).toBeUndefined();
