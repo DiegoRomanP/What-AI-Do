@@ -124,6 +124,7 @@ export class ActivityView {
   private filter: ActivityFilter = "all";
   private selected: string | null = null;
   private toggled = new Map<string, boolean>();
+  private openPrompts = new Set<string>();
   private branchSeq = 0;
 
   constructor(
@@ -132,7 +133,10 @@ export class ActivityView {
   ) {}
 
   setTree(tree: ActivityTree | null): void {
-    if (tree?.session.id !== this.tree?.session.id) this.toggled.clear();
+    if (tree?.session.id !== this.tree?.session.id) {
+      this.toggled.clear();
+      this.openPrompts.clear();
+    }
     this.tree = tree;
     this.render();
   }
@@ -170,7 +174,9 @@ export class ActivityView {
     }
     this.container.replaceChildren(...groups);
     if (focused) {
-      this.container.querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)?.focus();
+      this.container
+        .querySelector<HTMLElement>(`[data-focus="${CSS.escape(focused)}"]`)
+        ?.focus({ preventScroll: true });
     }
   }
 
@@ -178,22 +184,29 @@ export class ActivityView {
     const actions = group.actions.filter((action) => matchesFilter(action, this.filter));
     if (actions.length === 0 && (this.filter !== "all" || !group.prompt)) return null;
     const section = el("section", "activity-group");
-    if (group.prompt) section.append(this.renderPrompt(group.prompt));
+    if (group.prompt) {
+      const key = `prompt:${this.tree?.groups.indexOf(group)}`;
+      section.append(this.renderPrompt(group.prompt, key));
+    }
     section.append(this.renderList(actions, this.filter));
     return section;
   }
 
-  private renderPrompt(prompt: string): HTMLElement {
+  private renderPrompt(prompt: string, key: string): HTMLElement {
     const heading = el("h2", "activity-prompt");
     if (prompt.length <= PROMPT_PREVIEW_CHARS) {
       heading.textContent = `Petición: «${prompt}»`;
       return heading;
     }
     const details = document.createElement("details");
-    details.append(
-      el("summary", "", `Petición: «${prompt.slice(0, PROMPT_PREVIEW_CHARS)}…»`),
-      el("p", "activity-prompt-full", prompt),
-    );
+    details.open = this.openPrompts.has(key);
+    details.addEventListener("toggle", () => {
+      if (details.open) this.openPrompts.add(key);
+      else this.openPrompts.delete(key);
+    });
+    const summary = el("summary", "", `Petición: «${prompt.slice(0, PROMPT_PREVIEW_CHARS)}…»`);
+    summary.dataset.focus = key;
+    details.append(summary, el("p", "activity-prompt-full", prompt));
     heading.append(details);
     return heading;
   }
