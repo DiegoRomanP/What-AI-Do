@@ -296,6 +296,23 @@ function codexHookScript(): string {
 
 const CLAUDE_HOOK_COMMAND = 'bun "$CLAUDE_PROJECT_DIR/.claude/hooks/wad-hook.ts"';
 
+function doctorCommandMarkdown(): string {
+  return [
+    "---",
+    "description: Diagnose mcp-what-ai-do and optionally run a live smoke test in a temp folder after user confirmation.",
+    "---",
+    "",
+    "# /wad:doctor",
+    "",
+    "1. Read and follow `.agents/skills/wad-doctor/SKILL.md`.",
+    "2. Run `bun run src/cli.ts doctor --project . --json` and summarize the status.",
+    "3. Ask explicit confirmation before running any live `/tmp/wad-smoke-*` probe.",
+    "",
+    "Optional focus: $ARGUMENTS",
+    "",
+  ].join("\n");
+}
+
 function claudeSettingsHasHook(entries: unknown[]): boolean {
   return entries.some((entry) => {
     if (!entry || typeof entry !== "object") return false;
@@ -324,7 +341,7 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
   };
 
   // Skills (always under <project>/.agents/skills)
-  for (const skillName of ["wad-improve", "wad-review"]) {
+  for (const skillName of ["wad-improve", "wad-review", "wad-doctor"]) {
     const sourceDir = join(repoRoot, "skills", skillName);
     const targetDir = join(paths.skillsDir, skillName);
     const sourceSkill = join(sourceDir, "SKILL.md");
@@ -364,10 +381,15 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
     }
   } else if (platform === "claude" || platform === "opencode" || platform === "codex") {
     const commandsDir = paths.commandsDir as string;
-    for (const commandName of ["improve", "review"]) {
+    for (const commandName of ["improve", "review", "doctor"]) {
       const source = join(repoRoot, "commands", "wad", `${commandName}.md`);
       const target = join(commandsDir, `${commandName}.md`);
-      if (!existsSync(source)) {
+      let content: string | undefined;
+      if (existsSync(source)) {
+        content = readFileSync(source, "utf8");
+      } else if (commandName === "doctor") {
+        content = doctorCommandMarkdown();
+      } else {
         notes.push(`Command source missing: ${source}; skipped /wad:${commandName}.`);
         actions.push({
           kind: "skip",
@@ -376,7 +398,6 @@ export function installWad(opts: WadInstallOptions): WadInstallResult {
         });
         continue;
       }
-      const content = readFileSync(source, "utf8");
       actions.push(planWrite(projectDir, target, content, `Command /wad:${commandName}`, dryRun));
       recordArtifact(target);
     }

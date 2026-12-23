@@ -778,7 +778,7 @@ describe("wad-commands adapter", () => {
     };
     registerWadCommands(fakePi as any);
 
-    expect([...commands.keys()].sort()).toEqual(["wad:improve", "wad:review"]);
+    expect([...commands.keys()].sort()).toEqual(["wad:doctor", "wad:improve", "wad:review"]);
     for (const command of commands.values()) {
       expect(typeof command.description).toBe("string");
       expect((command.description ?? "").length).toBeGreaterThan(0);

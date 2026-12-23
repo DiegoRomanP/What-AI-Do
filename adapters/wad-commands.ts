@@ -20,6 +20,7 @@ export interface PiCommandApi {
 const SKILL_PATHS = {
   improve: ".agents/skills/wad-improve/SKILL.md",
   review: ".agents/skills/wad-review/SKILL.md",
+  doctor: ".agents/skills/wad-doctor/SKILL.md",
 } as const;
 
 const DESCRIPTIONS = {
@@ -27,6 +28,8 @@ const DESCRIPTIONS = {
     "Analiza las trazas del proyecto y guarda una propuesta de mejora con evidencia para tu aprobación.",
   review:
     "Revisa en solo lectura el proceso del agente actual y propone una única mejora concreta.",
+  doctor:
+    "Diagnostica la instalación y, tras tu confirmación, ejecuta una prueba en vivo en /tmp/wad-smoke-*.",
 } as const;
 
 function buildMessage(cwd: string | undefined, skillFile: string, args: string): string {
@@ -62,5 +65,9 @@ export default function wadCommands(pi: PiCommandApi): void {
   pi.registerCommand("wad:review", {
     description: DESCRIPTIONS.review,
     handler: (args, ctx) => dispatch(SKILL_PATHS.review, args, ctx),
+  });
+  pi.registerCommand("wad:doctor", {
+    description: DESCRIPTIONS.doctor,
+    handler: (args, ctx) => dispatch(SKILL_PATHS.doctor, args, ctx),
   });
 }
