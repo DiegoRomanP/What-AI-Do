@@ -25,7 +25,8 @@ const NODE_COLORS: Record<EventType, { stroke: string; fill: string; accent: str
 const PHASE_COLORS: Record<PhaseFrame["kind"], { stroke: string; fill: string }> = {
   explore: { stroke: "#d97706", fill: "rgba(254, 243, 199, 0.35)" },
   edit: { stroke: "#16a34a", fill: "rgba(220, 252, 231, 0.35)" },
-  verify: { stroke: "#64748b", fill: "rgba(241, 245, 249, 0.45)" },
+  run: { stroke: "#64748b", fill: "rgba(241, 245, 249, 0.45)" },
+  verify: { stroke: "#4f46e5", fill: "rgba(224, 231, 255, 0.4)" },
 };
 
 const SUBAGENT_PALETTE: Array<{ stroke: string; fill: string; accent: string }> = [

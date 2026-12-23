@@ -169,6 +169,14 @@ interface RawIngestEvent {
   payload: Record<string, unknown>;
 }
 
+const MAX_DESCRIPTION_CHARS = 200;
+
+function withDescription(input: TraceEventInput, description: unknown): TraceEventInput {
+  if (typeof description !== "string" || !description.trim()) return input;
+  const clean = redactSecrets(description.trim()).slice(0, MAX_DESCRIPTION_CHARS);
+  return { ...input, payload: { ...input.payload, description: clean } } as TraceEventInput;
+}
+
 function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
   const source: EventSource = raw.source ?? "pi-bridge";
   const state: EventState | undefined =
@@ -830,7 +838,10 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           }
         }
 
-        const normalized = normalizeIngestEvent(body.event);
+        const normalized = withDescription(
+          normalizeIngestEvent(body.event),
+          body.event.payload?.description,
+        );
         if (normalized.state === "running" && !normalized.toolCallId) {
           return Response.json({
             ok: true,

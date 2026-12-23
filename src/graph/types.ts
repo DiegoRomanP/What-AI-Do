@@ -1,3 +1,5 @@
+import type { ConcreteHarnessId } from "../harness/types";
+
 export type EventType =
   | "session_start"
   | "thought"
@@ -48,13 +50,17 @@ export interface SessionStartPayload {
   prompt?: string;
 }
 
+export interface Described {
+  description?: string;
+}
+
 export interface ThoughtPayload {
   summary: string;
   detail: string;
-  kind?: "plan" | "thinking" | "decision" | "response";
+  kind?: "prompt" | "plan" | "thinking" | "decision" | "response";
 }
 
-export interface ExplorePayload {
+export interface ExplorePayload extends Described {
   path: string;
   action: "list" | "find" | "grep";
   pattern?: string;
@@ -62,7 +68,7 @@ export interface ExplorePayload {
   totalCount?: number;
 }
 
-export interface FileReadPayload {
+export interface FileReadPayload extends Described {
   path: string;
   lineStart?: number;
   lineEnd?: number;
@@ -71,7 +77,7 @@ export interface FileReadPayload {
   redacted?: boolean;
 }
 
-export interface FileEditPayload {
+export interface FileEditPayload extends Described {
   path: string;
   changeType: "create" | "modify" | "delete" | "rename";
   summary?: string;
@@ -83,14 +89,14 @@ export interface FileEditPayload {
   contentHash?: string;
 }
 
-export interface ToolCallPayload {
+export interface ToolCallPayload extends Described {
   toolName: string;
   args?: unknown;
   resultPreview?: string;
   status: "ok" | "error";
 }
 
-export interface CommandPayload {
+export interface CommandPayload extends Described {
   command: string;
   cwd?: string;
   exitCode?: number | null;
@@ -104,7 +110,7 @@ export interface SessionEndPayload {
   summary?: string;
 }
 
-export interface SubagentPayload {
+export interface SubagentPayload extends Described {
   agentName: string;
   task: string;
   prompt?: string;
@@ -184,6 +190,9 @@ export interface GraphNode {
   primaryEventId: string;
   seq: number;
   stepNumber: number;
+  number?: string;
+  category?: ActivityCategory;
+  harness?: ConcreteHarnessId;
   type: EventType;
   source: EventSource;
   title: string;
@@ -240,7 +249,7 @@ export interface GraphBranch {
 
 export interface PhaseFrame {
   id: string;
-  kind: "explore" | "edit" | "verify";
+  kind: "explore" | "edit" | "run" | "verify";
   label: string;
   nodeIds: string[];
   x: number;
@@ -274,4 +283,56 @@ export interface CompiledGraph {
     totalAdditions: number;
     totalDeletions: number;
   };
+}
+
+export interface SessionTree {
+  session: TraceSession;
+  events: TraceEvent[];
+  children: SessionTree[];
+}
+
+export type ActivityCategory = "explore" | "edit" | "run" | "verify" | "delegate" | "other";
+
+export type ActivityStatus = "ok" | "error" | "running" | "interrupted";
+
+export interface ActionDescription {
+  category: ActivityCategory;
+  sentence: string;
+  outcome?: string;
+}
+
+export interface ActivitySubagent {
+  sessionId?: string;
+  name: string;
+  task?: string;
+  result?: string;
+  harness?: ConcreteHarnessId;
+  model?: string;
+  status: SessionStatus;
+  updatedAt: number;
+  groups: ActivityGroup[];
+}
+
+export interface ActivityAction extends ActionDescription {
+  number: string;
+  sessionId: string;
+  primaryEventId: string;
+  eventIds: string[];
+  status: ActivityStatus;
+  harness?: ConcreteHarnessId;
+  timestamp: number;
+  durationMs?: number;
+  parallelWith?: string[];
+  subagent?: ActivitySubagent;
+}
+
+export interface ActivityGroup {
+  prompt?: string;
+  actions: ActivityAction[];
+}
+
+export interface ActivityTree {
+  session: TraceSession;
+  harness?: ConcreteHarnessId;
+  groups: ActivityGroup[];
 }

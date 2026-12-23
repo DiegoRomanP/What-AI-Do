@@ -74,7 +74,8 @@ const NODE_PALETTE: Record<EventType, { stroke: string; bg: string }> = {
 const PHASE_PALETTE: Record<PhaseFrame["kind"], { stroke: string; bg: string }> = {
   explore: { stroke: "#d97706", bg: "#fffbeb" },
   edit: { stroke: "#16a34a", bg: "#f0fdf4" },
-  verify: { stroke: "#64748b", bg: "#f8fafc" },
+  run: { stroke: "#64748b", bg: "#f8fafc" },
+  verify: { stroke: "#4f46e5", bg: "#eef2ff" },
 };
 
 function baseElement(
