@@ -1,6 +1,7 @@
 # Plan: corregir los dos fallos de la vista de actividad
 
 - **Estado:** aprobado · 2026-12-23
+- **Avance:** F0–F4 hechas y M1–M6 cumplidas. Pendiente el paso 4 de «Verificación», en vivo.
 - **Origen:** Engram #2713 y #2703. Completa `.plans/specs/viewer-clarity-and-isolation.md`, que sigue en `aprobado` hasta resolver esto.
 
 ## Contexto
