@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { CLAUDE_EVENTS, CLAUDE_MATCHER_EVENTS } from "./harness/adapters/claude";
 import { detectHarness } from "./harness/detect";
 import { getHarness, listConcreteHarnesses } from "./harness/registry";
 import { shimContent } from "./infra/codecs";
@@ -12,8 +13,15 @@ import {
   resolveBunPath,
   shellQuote,
 } from "./infra/fs";
-import { hookEntryContainsCommand } from "./infra/hooks-json";
-import { writeProjectConfig } from "./paths";
+import { hookEntryContainsCommand, stripOwnedHooks } from "./infra/hooks-json";
+import {
+  DEFAULT_SERVER_URL,
+  resolveServerUrl,
+  defaultProjectServerUrl,
+  isLoopbackUrl,
+  readProjectConfig,
+  writeProjectConfig,
+} from "./paths";
 import type {
   InstallAction as ProviderInstallAction,
   InstallContext,
@@ -75,15 +83,6 @@ const OPENCODE_PLUGIN_PATH = join(ADAPTERS_DIR, "opencode-plugin.ts");
 const CLI_PATH = join(REPO_ROOT, "src", "cli.ts");
 const PI_BEARER_TOKEN_ENV = "WHAT_AI_DO_TOKEN";
 
-const CLAUDE_HOOK_EVENTS = [
-  "PreToolUse",
-  "PostToolUse",
-  "SubagentStart",
-  "SubagentStop",
-  "Stop",
-  "SessionEnd",
-] as const;
-
 interface ResolvedInstallContext {
   homeDir: string;
   projectDir: string;
@@ -96,7 +95,7 @@ function resolveContext(opts: InstallOptions): ResolvedInstallContext {
   return {
     homeDir: opts.homeDir ?? homedir(),
     projectDir: opts.projectDir ?? process.cwd(),
-    serverUrl: (opts.serverUrl ?? process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317").replace(
+    serverUrl: (opts.serverUrl ?? process.env.WHAT_AI_DO_URL ?? DEFAULT_SERVER_URL).replace(
       /\/+$/,
       "",
     ),
@@ -105,13 +104,33 @@ function resolveContext(opts: InstallOptions): ResolvedInstallContext {
   };
 }
 
-function buildClaudeHookCommand(serverUrl: string, authToken?: string): string {
-  const parts = [`WHAT_AI_DO_URL=${shellQuote(serverUrl)}`];
-  if (authToken) {
-    parts.push(`WHAT_AI_DO_TOKEN=${shellQuote(authToken)}`);
+function buildClaudeHookCommand(serverUrl: string): string {
+  const env = serverUrl === DEFAULT_SERVER_URL ? [] : [`WHAT_AI_DO_URL=${shellQuote(serverUrl)}`];
+  return [...env, "bun", shellQuote(HOOK_CLI_PATH), "--source", "claude-hook"].join(" ");
+}
+
+function isClaudeHookCommand(command: unknown): command is string {
+  return (
+    typeof command === "string" &&
+    command.includes("hook-cli.ts") &&
+    !/--(source|provider) (?!claude)/.test(command)
+  );
+}
+
+function claudeHookCommands(entry: unknown): string[] {
+  const record = (entry ?? {}) as { command?: unknown; hooks?: Array<{ command?: unknown }> };
+  const nested = Array.isArray(record.hooks) ? record.hooks.map((hook) => hook?.command) : [];
+  return [record.command, ...nested].filter(isClaudeHookCommand);
+}
+
+function storeToken(homeDir: string, token: string, dryRun: boolean): InstallAction {
+  const tokenPath = join(homeDir, ".what-ai-do", "token");
+  if (!dryRun) {
+    mkdirSync(dirname(tokenPath), { recursive: true, mode: 0o700 });
+    writeFileSync(tokenPath, `${token}\n`, { encoding: "utf8", mode: 0o600 });
+    chmodSync(tokenPath, 0o600);
   }
-  parts.push("bun", shellQuote(HOOK_CLI_PATH), "--source", "claude-hook");
-  return parts.join(" ");
+  return { kind: "write", path: tokenPath, description: "Store the auth token with 0600 permissions" };
 }
 
 function writeOrPlanFile(
@@ -165,7 +184,8 @@ export function mergePiMcpConfig(
   const configPath = opts.project
     ? join(ctx.projectDir, ".pi", "mcp.json")
     : join(ctx.homeDir, ".pi", "agent", "mcp.json");
-  const desired = desiredPiMcpServerConfig(transport, ctx.serverUrl);
+  const serverUrl = opts.project && !opts.serverUrl ? resolveServerUrl(ctx.projectDir) : ctx.serverUrl;
+  const desired = desiredPiMcpServerConfig(transport, serverUrl);
 
   let root: Record<string, unknown> = {};
   let existed = false;
@@ -315,8 +335,9 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
     ? join(ctx.projectDir, ".claude", "settings.json")
     : join(ctx.homeDir, ".claude", "settings.json");
   const scope = opts.project ? "project" : "user";
-  const command = buildClaudeHookCommand(ctx.serverUrl, ctx.authToken);
+  const command = buildClaudeHookCommand(ctx.serverUrl);
   const notes: string[] = [];
+  const tokenActions = ctx.authToken ? [storeToken(ctx.homeDir, ctx.authToken, ctx.dryRun)] : [];
 
   const skipManual = (reason: string): InstallResult => ({
     platform: "claude",
@@ -324,11 +345,12 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
       {
         kind: "skip",
         path: settingsPath,
-        description: `${reason}; add the hook command manually to settings.hooks for ${CLAUDE_HOOK_EVENTS.join(", ")}: ${command}`,
+        description: `${reason}; add the hook command manually to settings.hooks for ${CLAUDE_EVENTS.join(", ")}: ${command}`,
       },
+      ...tokenActions,
     ],
     notes: [
-      `${reason}. Left ${settingsPath} untouched. Configure hooks manually for ${CLAUDE_HOOK_EVENTS.join(", ")} using: ${command}`,
+      `${reason}. Left ${settingsPath} untouched. Configure hooks manually for ${CLAUDE_EVENTS.join(", ")} using: ${command}`,
     ],
   });
 
@@ -366,16 +388,28 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
     ? { ...(existingHooks as Record<string, unknown>) }
     : {};
   let added = 0;
+  let replaced = 0;
+  let embeddedToken = false;
 
-  for (const event of CLAUDE_HOOK_EVENTS) {
+  for (const event of CLAUDE_EVENTS) {
     const current = hooks[event];
     if (current !== undefined && !Array.isArray(current)) {
       return skipManual(`Existing Claude settings hooks.${event} is not an array`);
     }
-    const entries = Array.isArray(current) ? [...current] : [];
+    let entries = Array.isArray(current) ? [...current] : [];
+    const outdated = entries.flatMap(claudeHookCommands).filter((found) => found !== command);
+    if (outdated.length > 0) {
+      embeddedToken ||= outdated.some((found) => found.includes("WHAT_AI_DO_TOKEN="));
+      replaced += outdated.length;
+      entries = entries.flatMap((entry) =>
+        claudeHookCommands(entry).some((found) => found !== command)
+          ? stripOwnedHooks([entry]).remaining
+          : [entry],
+      );
+    }
     if (!entries.some((entry) => hookEntryContainsCommand(entry, command))) {
       const hookGroup =
-        event === "PreToolUse" || event === "PostToolUse"
+        (CLAUDE_MATCHER_EVENTS as readonly string[]).includes(event)
           ? { matcher: "*", hooks: [{ type: "command", command }] }
           : { hooks: [{ type: "command", command }] };
       entries.push(hookGroup);
@@ -384,7 +418,13 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
     hooks[event] = entries;
   }
 
-  if (added === 0) {
+  if (embeddedToken) {
+    notes.push(
+      `Removed an auth token embedded in ${settingsPath}. Rotate it: it was stored in plain text.`,
+    );
+  }
+
+  if (added === 0 && replaced === 0) {
     return {
       platform: "claude",
       actions: [
@@ -393,9 +433,11 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
           path: settingsPath,
           description: `Claude hook commands already configured in ${scope} settings`,
         },
+        ...tokenActions,
       ],
       notes: [
-        `All ${CLAUDE_HOOK_EVENTS.length} Claude hook events are already present in ${settingsPath}.`,
+        ...notes,
+        `All ${CLAUDE_EVENTS.length} Claude hook events are already present in ${settingsPath}.`,
       ],
     };
   }
@@ -424,8 +466,9 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
       {
         kind: "merge",
         path: settingsPath,
-        description: `Merge ${added} Claude hook entr${added === 1 ? "y" : "ies"} (${CLAUDE_HOOK_EVENTS.join(", ")}) into ${scope} settings`,
+        description: `Merge ${added} Claude hook entr${added === 1 ? "y" : "ies"} (${CLAUDE_EVENTS.join(", ")}) into ${scope} settings`,
       },
+      ...tokenActions,
     ],
     notes,
   };
@@ -483,6 +526,7 @@ export interface SetupOptions {
   dryRun?: boolean;
   remove?: boolean;
   serverUrl?: string;
+  env?: Record<string, string | undefined>;
 }
 
 export interface SetupResult {
@@ -517,7 +561,7 @@ export function inspectProvider(id: ProviderId, ctx: InstallContext): ProviderSt
 }
 
 export function detectInstalledProviders(ctx: InstallContext): ProviderId[] {
-  const detection = detectHarness({ cwd: ctx.projectDir, homeDir: ctx.homeDir });
+  const detection = detectHarness({ cwd: ctx.projectDir, homeDir: ctx.homeDir, env: ctx.env });
   if (ctx.scope === "project") {
     if (detection.scope === "env" && detection.harness !== "generic") {
       return [detection.harness];
@@ -537,9 +581,14 @@ export function setupProviders(opts: SetupOptions = {}): SetupResult {
     dryRun: opts.dryRun === true,
     remove: opts.remove === true,
     serverUrl: opts.serverUrl,
+    env: opts.env,
   };
 
   const warnings: string[] = [];
+  const requestedUrl = opts.serverUrl?.replace(/\/+$/, "");
+  if (ctx.scope === "project" && requestedUrl && !isLoopbackUrl(requestedUrl)) {
+    warnings.push(`Ignored server URL ${requestedUrl}: a project only accepts loopback addresses.`);
+  }
   if (isTemporaryBunxPath(ctx.packageRoot)) {
     warnings.push(
       `Running from a temporary bunx/npx cache (${ctx.packageRoot}). Install globally with \`bun add -g mcp-what-ai-do\` so hook paths remain valid.`,
@@ -574,6 +623,10 @@ export function setupProviders(opts: SetupOptions = {}): SetupResult {
     const primary = targets[0];
     writeProjectConfig(ctx.projectDir, {
       harness: primary === "generic" ? undefined : primary,
+      serverUrl:
+        requestedUrl && isLoopbackUrl(requestedUrl)
+          ? requestedUrl
+          : (readProjectConfig(ctx.projectDir)?.serverUrl ?? defaultProjectServerUrl(ctx.projectDir)),
     });
   }
 

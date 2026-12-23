@@ -6,6 +6,8 @@ import type { EventSource } from "../src/graph/types";
 import type { NormalizedHook, ProviderId } from "../src/providers/types";
 import { MAX_CAPTURE_BYTES, isBinaryContent, isSensitivePath } from "../src/capture/redaction";
 import { getHarness, isProviderId, resolveHarnessBySource } from "../src/harness/registry";
+import { lastUserStep } from "../src/providers/antigravity/transcript";
+import { resolveServerUrl } from "../src/paths";
 import {
   displayPath,
   extractEntries,
@@ -32,7 +34,8 @@ export interface HookPayload {
 }
 
 export interface HookOptions {
-  serverUrl: string;
+  serverUrl?: string;
+  projectDir?: string;
   authToken?: string;
   source: EventSource;
   provider?: ProviderId;
@@ -151,10 +154,16 @@ function consumeSnapshot(snapPath: string): SnapshotRecord | undefined {
   }
 }
 
+function spawnCallId(callId: string | undefined, index: number): string | undefined {
+  return callId && index > 0 ? `${callId}#${index}` : callId;
+}
+
 function buildSessionMeta(
   normalized: NormalizedHook,
   provider: ProviderId,
   payload: HookPayload,
+  root: string,
+  eventSource: EventSource,
 ): {
   title: string;
   agentName: string;
@@ -166,17 +175,18 @@ function buildSessionMeta(
   model?: string;
   prompt?: string;
 } {
-  const isChild = Boolean(normalized.parentSessionId);
-  if (isChild) {
-    const agentType =
-      (typeof payload.agent_type === "string" && payload.agent_type.trim()) || "subagent";
+  const label = agentLabelFor(provider);
+  if (normalized.parentSessionId) {
+    const declaredType = typeof payload.agent_type === "string" ? payload.agent_type.trim() : "";
+    const agentType = declaredType || "subagent";
     const runId =
-      (typeof payload.agent_id === "string" && payload.agent_id.trim()) || "subagent";
+      (typeof payload.agent_id === "string" && payload.agent_id.trim()) ||
+      (provider === "claude" ? "subagent" : normalized.sessionId);
     return {
-      title: `Subagent · ${agentType} · ${basename(normalized.cwd)}`,
-      agentName: `claude-${agentType}`,
-      workspaceRoot: normalized.cwd,
-      source: "claude-hook-child",
+      title: `Subagente · ${declaredType || label.titlePrefix} · ${basename(root)}`,
+      agentName: `${provider}-${agentType}`,
+      workspaceRoot: root,
+      source: eventSource,
       parentSessionId: normalized.parentSessionId,
       agentType,
       runId,
@@ -184,11 +194,10 @@ function buildSessionMeta(
     };
   }
 
-  const label = agentLabelFor(provider);
   return {
-    title: `${label.titlePrefix} · ${basename(normalized.cwd)}`,
+    title: `${label.titlePrefix} · ${basename(root)}`,
     agentName: label.agentName,
-    workspaceRoot: normalized.cwd,
+    workspaceRoot: root,
     ...(normalized.model ? { model: normalized.model } : {}),
     ...(normalized.prompt ? { prompt: normalized.prompt } : {}),
   };
@@ -203,11 +212,12 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
   const isChild = Boolean(normalized.parentSessionId);
   const eventSource: EventSource =
     isChild && provider === "claude" ? "claude-hook-child" : options.source;
-  const sessionMeta = buildSessionMeta(normalized, provider, payload);
+  const root = options.projectDir ?? normalized.projectDir ?? normalized.cwd;
+  const sessionMeta = buildSessionMeta(normalized, provider, payload, root, eventSource);
   const snapshotDir = options.snapshotDir ?? join(tmpdir(), "what-ai-do-hook-snaps");
   const authOptions = {
-    serverUrl: options.serverUrl,
-    authToken: readAuthToken(options.authToken),
+    serverUrl: options.serverUrl ?? resolveServerUrl(root),
+    authToken: readAuthToken(options.authToken, root),
   };
 
   if (normalized.phase === "subagent_start") {
@@ -229,7 +239,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
           type: "session_end",
           source: eventSource,
           payload: {
-            status: "completed",
+            status: normalized.outcome?.status === "error" ? "failed" : "completed",
             summary: normalized.outcome?.text,
           },
         },
@@ -247,22 +257,27 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
     return;
   }
 
-  if (normalized.phase === "prompt" && normalized.prompt) {
+  if (normalized.prompt && !isChild) {
+    const requestId =
+      normalized.requestId ??
+      (normalized.phase === "prompt" ? crypto.randomUUID() : await lastUserStep(normalized.transcriptPath));
     await postIngest(authOptions, {
       sessionId: normalized.sessionId,
-      session: { ...sessionMeta, prompt: normalized.prompt },
+      session: sessionMeta,
       event: {
         type: "thought",
         source: eventSource,
         payload: {
           summary: normalized.prompt.slice(0, 120),
           detail: normalized.prompt.slice(0, 4000),
-          kind: "plan",
+          kind: "prompt",
+          requestId,
         },
       },
     });
-    return;
   }
+
+  if (normalized.phase === "prompt") return;
 
   if (normalized.phase === "turn_stop") {
     await postJson(
@@ -289,6 +304,13 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
     return;
   }
 
+  const kind = normalized.tool?.kind;
+  const explanation = kind === "command" || kind === "subagent" ? normalized.tool?.args.description : undefined;
+  const description = [normalized.tool?.args.toolSummary, explanation].find(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
+  const described = description ? { description } : {};
+
   if (normalized.phase === "pre") {
     if (normalized.callId && normalized.tool) {
       mkdirSync(snapshotDir, { recursive: true });
@@ -304,11 +326,13 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
 
       const { tool, cwd, sessionId, callId } = normalized;
       let startType = "tool_call";
-      let startPayload: Record<string, unknown>;
+      let startPayload: Record<string, unknown> | Record<string, unknown>[];
       if (tool.kind === "subagent") {
-        const info = extractSubagentSpawnInfo(tool.args, "", false);
         startType = "subagent";
-        startPayload = { ...info, status: "running" };
+        startPayload = (tool.subagents ?? [tool.args]).map((spec) => ({
+          ...extractSubagentSpawnInfo(spec, "", false),
+          status: "running",
+        }));
       } else if (tool.kind === "edit") {
         const relPath = target
           ? displayPath(target, cwd)
@@ -363,17 +387,19 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         };
       }
 
-      await postIngest(authOptions, {
-        sessionId,
-        session: sessionMeta,
-        event: {
-          type: startType,
-          source: eventSource,
-          toolCallId: callId,
-          state: "running",
-          payload: startPayload,
-        },
-      });
+      for (const [index, eventPayload] of [startPayload].flat().entries()) {
+        await postIngest(authOptions, {
+          sessionId,
+          session: sessionMeta,
+          event: {
+            type: startType,
+            source: eventSource,
+            toolCallId: spawnCallId(callId, index),
+            state: "running",
+            payload: { ...eventPayload, ...described },
+          },
+        });
+      }
     }
     return;
   }
@@ -389,33 +415,46 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
       ? Math.max(0, Date.now() - snap.startedAt)
       : undefined);
   const status = outcome?.status ?? "ok";
+  const failure = status === "error" ? { status } : {};
   const rawResponse = extractRawResponse(payload);
   const extractedText = outcome?.text ?? extractResultText(rawResponse);
   const fallbackText =
     extractedText ||
     (rawResponse && typeof rawResponse === "object" ? JSON.stringify(rawResponse) : "");
 
-  const emitEvent = async (type: string, eventPayload: Record<string, unknown>): Promise<void> => {
+  const emitEvent = async (
+    type: string,
+    eventPayload: Record<string, unknown>,
+    toolCallId = callId,
+  ): Promise<void> => {
     await postIngest(authOptions, {
       sessionId,
       session: sessionMeta,
       event: {
         type,
         source: eventSource,
-        toolCallId: callId || undefined,
+        toolCallId: toolCallId || undefined,
         ...(durationMs !== undefined ? { durationMs } : {}),
-        payload: eventPayload,
+        payload: { ...eventPayload, ...described },
       },
     });
   };
 
   if (tool.kind === "subagent") {
-    const info = extractSubagentSpawnInfo(tool.args, fallbackText, status === "error");
-    const task =
-      typeof tool.args.description === "string" && tool.args.description.trim() && !tool.args.task
-        ? tool.args.description
-        : info.task;
-    await emitEvent("subagent", { ...info, task });
+    const runIds = outcome?.runIds ?? [];
+    const resultText = runIds.some((id) => fallbackText.includes(id)) ? "" : fallbackText;
+    for (const [index, spec] of (tool.subagents ?? [tool.args]).entries()) {
+      const info = extractSubagentSpawnInfo(spec, resultText, status === "error");
+      const task =
+        typeof spec.description === "string" && spec.description.trim() && !spec.task
+          ? spec.description
+          : info.task;
+      await emitEvent(
+        "subagent",
+        { ...info, task, ...(runIds[index] ? { runId: runIds[index] } : {}) },
+        spawnCallId(callId, index),
+      );
+    }
     return;
   }
 
@@ -435,6 +474,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
             diffHunks: [],
             additions: 0,
             deletions: 0,
+            ...failure,
           });
         }
         return;
@@ -449,6 +489,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         before: snap?.existed ? snap.content : undefined,
         after: after.existed ? after.content : undefined,
         summary: `${tool.name} ${displayPath(target, cwd)}`,
+        ...failure,
       });
       return;
     }
@@ -461,6 +502,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
         ? displayPath(target, cwd)
         : String(tool.args.file_path ?? tool.args.path ?? "unknown"),
       lineStart: typeof tool.args.offset === "number" ? tool.args.offset : undefined,
+      ...failure,
     });
     return;
   }
@@ -475,6 +517,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
       pattern: typeof tool.args.pattern === "string" ? tool.args.pattern : undefined,
       entries,
       totalCount: entries.length,
+      ...failure,
     });
     return;
   }
@@ -522,14 +565,11 @@ async function runCli(): Promise<void> {
   const { provider, source } = resolveCliProvider(args);
   let rawPayload: unknown;
   try {
-    const serverUrl = process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317";
-    const authToken = readAuthToken();
     const rawStdin = await new Response(Bun.stdin.stream()).text();
     if (rawStdin.trim()) {
       rawPayload = JSON.parse(rawStdin) as HookPayload;
       await handleHookPayload(rawPayload as HookPayload, {
-        serverUrl,
-        authToken,
+        projectDir: provider === "claude" ? process.env.CLAUDE_PROJECT_DIR : undefined,
         source,
         provider,
       });

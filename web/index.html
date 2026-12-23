@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>mcp-what-ai-do · Agent Trace Graph</title>
+    <title>mcp-what-ai-do · Actividad del agente</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -21,22 +21,22 @@
             <path d="M14 7l3 3" />
           </svg>
           <span class="brand-title">what-ai-do</span>
-          <span id="live-pill" class="live-pill" title="SSE connection status">
+          <span id="live-pill" class="live-pill" title="Estado de la conexión en vivo">
             <span class="live-dot"></span>
-            <span id="live-label">Connecting</span>
+            <span id="live-label">Conectando</span>
           </span>
-          <a class="nav-link" href="/sessions">Sessions</a>
+          <a class="nav-link" href="/sessions">Sesiones</a>
         </div>
 
         <div class="toolbar-group session-group">
-          <label class="sr-only" for="session-select">Session</label>
-          <select id="session-select" class="select-control" aria-label="Select trace session"></select>
+          <label class="sr-only" for="session-select">Sesión</label>
+          <select id="session-select" class="select-control"></select>
           <button
             id="delete-session-btn"
             class="icon-btn icon-btn-danger"
             type="button"
-            title="Delete active session"
-            aria-label="Delete active session"
+            title="Eliminar la sesión activa"
+            aria-label="Eliminar la sesión activa"
             disabled
           >
             <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -49,29 +49,20 @@
           </button>
         </div>
 
-        <div class="toolbar-group filter-group" id="filter-chips" role="group" aria-label="Filter node types">
-          <button class="chip active" data-filter="all" type="button">All</button>
-          <button class="chip" data-filter="thought" type="button">Thoughts</button>
-          <button class="chip" data-filter="explore" type="button">Explore</button>
-          <button class="chip" data-filter="file_read" type="button">Reads</button>
-          <button class="chip" data-filter="file_edit" type="button">Edits</button>
-          <button class="chip" data-filter="command" type="button">Commands</button>
-          <button class="chip" data-filter="subagent" type="button">Subagents</button>
-        </div>
-
         <div class="toolbar-group controls-group">
-          <label class="sr-only" for="layout-select">Layout</label>
-          <select id="layout-select" class="select-control compact" aria-label="Graph layout">
-            <option value="wrapped">Wrapped</option>
-            <option value="horizontal">Horizontal</option>
-            <option value="vertical">Vertical</option>
-          </select>
-
-          <div class="zoom-group">
-            <button id="zoom-out" class="icon-btn" type="button" title="Zoom out">−</button>
-            <span id="zoom-label" class="zoom-label">100%</span>
-            <button id="zoom-in" class="icon-btn" type="button" title="Zoom in">+</button>
-            <button id="zoom-fit" class="icon-btn" type="button" title="Fit to screen (F)">Fit</button>
+          <div id="graph-controls" class="toolbar-group hidden">
+            <label class="sr-only" for="layout-select">Disposición del grafo</label>
+            <select id="layout-select" class="select-control compact">
+              <option value="wrapped">Ajustada</option>
+              <option value="horizontal">Horizontal</option>
+              <option value="vertical">Vertical</option>
+            </select>
+            <div class="zoom-group">
+              <button id="zoom-out" class="icon-btn" type="button" title="Alejar" aria-label="Alejar">−</button>
+              <span id="zoom-label" class="zoom-label">100%</span>
+              <button id="zoom-in" class="icon-btn" type="button" title="Acercar" aria-label="Acercar">+</button>
+              <button id="zoom-fit" class="icon-btn" type="button" title="Ajustar a la pantalla (F)">Ajustar</button>
+            </div>
           </div>
 
           <button
@@ -81,29 +72,50 @@
             aria-expanded="false"
             aria-controls="improve-panel"
           >
-            Improve
+            Mejorar
           </button>
-          <button id="export-btn" class="primary-btn" type="button">Export .excalidraw</button>
+          <button id="export-btn" class="primary-btn" type="button">Exportar .excalidraw</button>
         </div>
       </header>
 
+      <div class="session-bar">
+        <p id="session-header" class="session-header"></p>
+        <div class="session-bar-row">
+          <div id="view-tabs" class="view-tabs" role="tablist" aria-label="Vista de la sesión">
+            <button id="tab-activity" type="button" role="tab" data-view="activity" aria-selected="true">Actividad</button>
+            <button id="tab-graph" type="button" role="tab" data-view="graph" aria-selected="false" tabindex="-1">Grafo</button>
+          </div>
+          <div class="filter-group" id="filter-chips" role="group" aria-label="Filtrar acciones">
+            <button class="chip active" data-filter="all" type="button" aria-pressed="true">Todo</button>
+            <button class="chip" data-filter="explore" type="button" aria-pressed="false">Explorar</button>
+            <button class="chip" data-filter="edit" type="button" aria-pressed="false">Editar</button>
+            <button class="chip" data-filter="run" type="button" aria-pressed="false">Ejecutar</button>
+            <button class="chip" data-filter="verify" type="button" aria-pressed="false">Verificar</button>
+            <button class="chip" data-filter="delegate" type="button" aria-pressed="false">Delegar</button>
+          </div>
+        </div>
+      </div>
+
       <main class="workspace">
-        <section id="canvas-stage" class="canvas-stage" aria-label="Interactive agent trace graph">
-          <svg id="graph-svg" class="graph-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+        <div class="view-stage">
+          <section id="activity-panel" class="activity-panel" role="tabpanel" aria-labelledby="tab-activity" tabindex="0"></section>
+          <section id="canvas-stage" class="canvas-stage hidden" role="tabpanel" aria-labelledby="tab-graph">
+            <svg id="graph-svg" class="graph-svg" xmlns="http://www.w3.org/2000/svg" aria-label="Grafo interactivo de la sesión"></svg>
+            <div id="stats-bar" class="stats-bar"></div>
+          </section>
           <div id="empty-state" class="empty-state hidden">
             <div class="empty-card">
-              <div class="empty-sketch">✎</div>
-              <h2>Waiting for agent trace…</h2>
+              <div class="empty-sketch" aria-hidden="true">✎</div>
+              <h2>Esperando la actividad del agente…</h2>
               <p>
-                Connect Pi with <code>pi -e ./adapters/pi-bridge.ts</code> or any MCP client to
-                <code>/mcp</code>. Nodes, folders, thoughts, and red/green diffs will sketch live here.
+                Conecta Pi con <code>pi -e ./adapters/pi-bridge.ts</code> o cualquier cliente MCP a
+                <code>/mcp</code>. Las acciones aparecerán aquí en vivo.
               </p>
             </div>
           </div>
-          <div id="stats-bar" class="stats-bar"></div>
-        </section>
+        </div>
 
-        <aside id="inspector" class="inspector hidden" aria-label="Node detail inspector">
+        <aside id="inspector" class="inspector hidden" aria-label="Detalle de la acción">
           <div class="inspector-header">
             <div class="inspector-title-wrap">
               <div class="inspector-badges" id="inspector-badges"></div>
@@ -115,8 +127,8 @@
                 id="delete-event-btn"
                 class="icon-btn icon-btn-danger"
                 type="button"
-                title="Delete this interaction"
-                aria-label="Delete this interaction"
+                title="Eliminar esta interacción"
+                aria-label="Eliminar esta interacción"
               >
                 <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                   <path d="M4 7h16" />
@@ -126,9 +138,9 @@
                   <path d="M14 11v5" />
                 </svg>
               </button>
-              <button id="prev-node-btn" class="icon-btn" type="button" title="Previous step (←)">←</button>
-              <button id="next-node-btn" class="icon-btn" type="button" title="Next step (→)">→</button>
-              <button id="close-inspector-btn" class="icon-btn" type="button" title="Close (Esc)">✕</button>
+              <button id="prev-node-btn" class="icon-btn" type="button" title="Acción anterior (←)" aria-label="Acción anterior">←</button>
+              <button id="next-node-btn" class="icon-btn" type="button" title="Acción siguiente (→)" aria-label="Acción siguiente">→</button>
+              <button id="close-inspector-btn" class="icon-btn" type="button" title="Cerrar (Esc)" aria-label="Cerrar">✕</button>
             </div>
           </div>
           <div id="inspector-tabs" class="inspector-tabs hidden"></div>

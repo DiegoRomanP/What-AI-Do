@@ -11,7 +11,7 @@ import { inspectHooksJson, mergeHooksJsonFile } from "../../infra/hooks-json";
 import { installSkillDir } from "../../infra/skills";
 import { scanForHardcodedSecrets } from "../../infra/secrets";
 
-const CLAUDE_EVENTS = [
+export const CLAUDE_EVENTS = [
   "PreToolUse",
   "PostToolUse",
   "PostToolUseFailure",
@@ -22,7 +22,7 @@ const CLAUDE_EVENTS = [
   "SessionEnd",
 ] as const;
 
-const CLAUDE_MATCHER_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"] as const;
+export const CLAUDE_MATCHER_EVENTS = ["PreToolUse", "PostToolUse", "PostToolUseFailure"] as const;
 
 function resolveClaudePaths(
   scope: "project" | "user",

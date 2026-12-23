@@ -20,7 +20,7 @@ import { installWad } from "./wad/install";
 import { evaluateWad } from "./wad/evaluator";
 import { analyzeProcesses } from "./wad/analyzer";
 import { loadLearningLedger, recordProposalInLedger } from "./wad/ledger";
-import { defaultDbPath } from "./paths";
+import { defaultDbPath, projectServerPort } from "./paths";
 import { TraceBus } from "./store/bus";
 import { TraceStore } from "./store/sqlite";
 import { runSmokeTest, verifySmokeSession } from "./verification/smoke";
@@ -52,7 +52,8 @@ async function main() {
   const args = process.argv.slice(2);
   const command = args[0];
 
-  const port = Number(getFlag(args, "--port") ?? process.env.WHAT_AI_DO_PORT ?? 4317);
+  const requestedPort = getFlag(args, "--port") ?? process.env.WHAT_AI_DO_PORT;
+  const portFor = (dbPath: string) => Number(requestedPort ?? projectServerPort(dbPath) ?? 4317);
   const host = getFlag(args, "--host") ?? process.env.WHAT_AI_DO_HOST ?? "127.0.0.1";
   const authToken = getFlag(args, "--token") ?? process.env.WHAT_AI_DO_TOKEN ?? undefined;
   const publicUrl = getFlag(args, "--public-url") ?? process.env.WHAT_AI_DO_PUBLIC_URL ?? undefined;
@@ -61,6 +62,7 @@ async function main() {
     const dbPath = resolveDbPath(args);
     const store = new TraceStore(dbPath);
     const bus = new TraceBus();
+    const port = portFor(dbPath);
     let httpServer: ReturnType<typeof startHttpServer> | null = null;
 
     if (!hasFlag(args, "--no-http")) {
@@ -97,7 +99,7 @@ async function main() {
     const running = startHttpServer({
       store,
       bus,
-      port,
+      port: portFor(dbPath),
       host,
       authToken,
       publicUrl,

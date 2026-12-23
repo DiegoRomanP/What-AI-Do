@@ -19,14 +19,14 @@ bugs. The paper/Excalidraw visual language (`--paper`, `--ink`, `--font-sketch`,
 
 ## Sessions page (`web/sessions.html`, `web/src/sessions.ts`)
 
-- Header is split into `.sessions-title-group` (`<h1>Sessions</h1>` + `#session-count`
+- Header is split into `.sessions-title-group` (`<h1>Sesiones</h1>` + `#session-count`
   badge) on the left and `#delete-all-btn` (SVG icon) on the right.
 - `#delete-all-btn` is disabled when there are no sessions.
 - Each `<li>` contains an `<a class="session-row">` plus a `.session-actions` slot
   holding the delete button, so the button never overlays `.session-time`.
-- Both single-session delete and **Delete all** use `confirmDestructiveAction()` instead
+- Both single-session delete and **Eliminar todo** use `confirmDestructiveAction()` instead
   of `window.confirm()`. The single-session dialog notes cascading child subagents when
-  applicable; Delete all states the number of sessions removed.
+  applicable; **Eliminar todo** states the number of sessions removed.
 - `deleteSessionRequest()` and `deleteEverything()` check `res.ok` and catch network
   errors, reporting failures via toast.
 - Rows refetch on SSE `session_created`, `session_updated`, `session_deleted`,
@@ -38,7 +38,7 @@ bugs. The paper/Excalidraw visual language (`--paper`, `--ink`, `--font-sketch`,
 - A compact delete-active-session button sits next to `#session-select` (disabled when no
   session is active); confirmation uses the `<dialog>` flow, and `main.ts` resets the
   active session if it vanishes.
-- `#delete-event-btn` uses the inline SVG icon and `aria-label="Delete this interaction"`.
+- `#delete-event-btn` uses the inline SVG icon and `aria-label="Eliminar esta interacción"`.
 - `InspectorDrawer.evictEvent(sessionId, eventId)` removes a deleted event from
   `eventCache`. After deleting an event inside a multi-event node
   (`eventIds.length > 1`), the graph refreshes and the inspector moves to the next

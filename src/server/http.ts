@@ -10,6 +10,7 @@ import {
   sanitizeUnknown,
   truncateThought,
 } from "../capture/redaction";
+import { compileActivity, harnessOf } from "../graph/activity";
 import { compileGraph } from "../graph/compiler";
 import { exportToExcalidraw } from "../graph/excalidraw";
 import type {
@@ -26,8 +27,10 @@ import type {
   ThoughtPayload,
   ToolCallPayload,
   TraceEventInput,
+  CompiledGraph,
+  SessionTree,
 } from "../graph/types";
-import { packageRoot } from "../paths";
+import { acceptsWorkspace, dbScope, packageRoot, projectId } from "../paths";
 import type { TraceBus } from "../store/bus";
 import { ExternalChangeWatcher } from "../store/externalChanges";
 import type { TraceStore } from "../store/sqlite";
@@ -81,6 +84,10 @@ const OAUTH_UNSUPPORTED_PREFIXES = [
   "/.well-known/oauth-authorization-server",
   "/.well-known/openid-configuration",
 ];
+
+function descendantsOf(tree: SessionTree): SessionTree[] {
+  return tree.children.flatMap((child) => [child, ...descendantsOf(child)]);
+}
 
 function isUnsupportedOAuthPath(pathname: string): boolean {
   if (pathname === "/register") return true;
@@ -169,6 +176,17 @@ interface RawIngestEvent {
   payload: Record<string, unknown>;
 }
 
+const MAX_DESCRIPTION_CHARS = 200;
+
+function withSharedFields(input: TraceEventInput, raw: Record<string, unknown> | undefined): TraceEventInput {
+  const description = typeof raw?.description === "string" ? raw.description.trim() : "";
+  const shared = {
+    ...(description ? { description: redactSecrets(description).slice(0, MAX_DESCRIPTION_CHARS) } : {}),
+    ...(raw?.status === "error" ? { status: "error" } : {}),
+  };
+  return { ...input, payload: { ...input.payload, ...shared } } as TraceEventInput;
+}
+
 function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
   const source: EventSource = raw.source ?? "pi-bridge";
   const state: EventState | undefined =
@@ -192,6 +210,8 @@ function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
         summary: rawSummary ? truncateThought(rawSummary).summary : bounded.summary,
         detail: bounded.detail,
         kind: (raw.payload.kind as ThoughtPayload["kind"]) ?? "thinking",
+        requestId:
+          typeof raw.payload.requestId === "string" ? raw.payload.requestId.slice(0, 128) : undefined,
       };
       return { ...base, type: "thought", payload };
     }
@@ -421,6 +441,13 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
   let boundUrl = options.publicUrl ?? `http://${host}:${port}`;
   const getViewerBaseUrl = () => options.publicUrl ?? boundUrl;
+  const scope = dbScope(store.path);
+  const foreignWorkspace = (sessionId: string | undefined, workspaceRoot: string | undefined) => {
+    const stored = sessionId ? store.getSession(sessionId)?.workspaceRoot : undefined;
+    return acceptsWorkspace(scope, stored ?? workspaceRoot)
+      ? null
+      : Response.json({ error: "Workspace belongs to another project" }, { status: 409 });
+  };
   const externalWatcher = new ExternalChangeWatcher({
     getVersion: () => store.getDataVersion(),
     onChange: () => {
@@ -578,6 +605,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
     }
   }
 
+  function compileSessionGraph(sessionId: string, layout: LayoutMode): CompiledGraph {
+    const root = store.getSessionTree(sessionId)!;
+    return compileGraph(root.session, root.events, layout, descendantsOf(root));
+  }
+
   function serveStatic(pathname: string): Response {
     const cleanPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
     let target = resolve(webDistDir, cleanPath);
@@ -630,6 +662,8 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           ok: true,
           authRequired: Boolean(authToken),
           sessions: store.listSessions(100).length,
+          scope: scope.kind,
+          ...(scope.kind === "project" ? { project: projectId(scope.root) } : {}),
         });
       }
 
@@ -685,7 +719,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
       // REST API: list or create sessions
       if (pathname === "/api/sessions" && req.method === "GET") {
-        return Response.json({ sessions: store.listSessions(100) });
+        const sessions = store.listSessions(100).map((session) => ({
+          ...session,
+          harness: store.listSessionSources(session.id).map(harnessOf).find(Boolean),
+        }));
+        return Response.json({ sessions });
       }
 
       // REST API: aggregated WAD process insights across the most recent sessions
@@ -713,6 +751,8 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           agentType?: string;
           originToolCallId?: string;
         };
+        const rejected = foreignWorkspace(body.id, body.workspaceRoot);
+        if (rejected) return rejected;
         const session = store.createSession({
           id: body.id,
           title: redactSecrets(body.title ?? "Agent Session"),
@@ -776,6 +816,9 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           return Response.json({ error: "Missing event.type" }, { status: 400 });
         }
 
+        const rejected = foreignWorkspace(body.sessionId, body.session?.workspaceRoot);
+        if (rejected) return rejected;
+
         let sessionId = body.sessionId;
         if (!sessionId || !store.getSession(sessionId)) {
           const existingActive = !sessionId ? store.getLatestActiveSession() : null;
@@ -816,7 +859,7 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           }
         }
 
-        const normalized = normalizeIngestEvent(body.event);
+        const normalized = withSharedFields(normalizeIngestEvent(body.event), body.event.payload);
         if (normalized.state === "running" && !normalized.toolCallId) {
           return Response.json({
             ok: true,
@@ -920,12 +963,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           const layoutParam = url.searchParams.get("layout");
           const layout: LayoutMode =
             layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
-          const events = store.getSessionEvents(sessionId);
-          const children = store.listChildSessions(sessionId).map((child) => ({
-            session: child,
-            events: store.getSessionEvents(child.id),
-          }));
-          return Response.json(compileGraph(session, events, layout, children));
+          return Response.json(compileSessionGraph(sessionId, layout));
+        }
+
+        if (subRoute === "activity" && req.method === "GET") {
+          return Response.json(compileActivity(store.getSessionTree(sessionId)!));
         }
 
         if (subRoute === "children" && req.method === "GET") {
@@ -1008,12 +1050,7 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           const layoutParam = url.searchParams.get("layout");
           const layout: LayoutMode =
             layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
-          const children = store.listChildSessions(sessionId).map((child) => ({
-            session: child,
-            events: store.getSessionEvents(child.id),
-          }));
-          const graph = compileGraph(session, store.getSessionEvents(sessionId), layout, children);
-          const doc = exportToExcalidraw(graph);
+          const doc = exportToExcalidraw(compileSessionGraph(sessionId, layout));
           return new Response(JSON.stringify(doc, null, 2), {
             headers: {
               "content-type": "application/json; charset=utf-8",

@@ -65,10 +65,10 @@ describe("F4 built web viewer assets", () => {
     const appJs = readFileSync(appPath, "utf8");
     expect(appJs).toContain("/analysis");
     expect(appJs).toContain("/api/proposals");
-    expect(appJs).toContain("Propose improvement");
+    expect(appJs).toContain("Proponer mejora");
     expect(appJs).toContain("prepare_improvement");
     expect(appJs).toContain("save_proposal");
-    expect(appJs).toContain("Copy implementation prompt");
+    expect(appJs).toContain("Copiar prompt de implementación");
     expect(appJs).toContain("focusEventIds");
     expect(appJs).toContain("clearHighlights");
     expect(appJs).toContain("role");

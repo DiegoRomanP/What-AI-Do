@@ -8,6 +8,7 @@ import {
   readAuthToken,
   resolveToolPath,
 } from "./core";
+import { resolveServerUrl } from "../src/paths";
 
 /**
  * Strictly passive OpenCode plugin adapter for mcp-what-ai-do.
@@ -143,7 +144,7 @@ export function handleOpencodeSessionEvent(
 
     const cwd = options.cwd ?? process.cwd();
     const agentLabel = agent ?? "subagent";
-    const childTitle = `Subagent · ${agentLabel} · ${title ?? basename(cwd)}`;
+    const childTitle = `Subagente · ${agentLabel} · ${title ?? basename(cwd)}`;
     queueFor(options).post("/api/sessions", {
       id,
       title: childTitle,
@@ -428,10 +429,11 @@ export interface OpencodeV2Context {
 }
 
 function buildAdapterOptions(options?: OpencodePluginOptions, fallbackCwd?: string): OpencodeAdapterOptions {
+  const cwd = options?.cwd ?? fallbackCwd;
   return {
-    serverUrl: options?.serverUrl ?? process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317",
-    authToken: readAuthToken(options?.authToken),
-    cwd: options?.cwd ?? fallbackCwd,
+    serverUrl: options?.serverUrl ?? resolveServerUrl(cwd),
+    authToken: readAuthToken(options?.authToken, cwd),
+    cwd,
   };
 }
 

@@ -1,10 +1,23 @@
-import type { SessionStatus, TraceSession } from "../../src/graph/types";
+import type { TraceSession } from "../../src/graph/types";
+import type { ConcreteHarnessId } from "../../src/harness/types";
+import { statusLabel } from "./activity";
 import {
   confirmDestructiveAction,
   httpErrorMessage,
   showToast,
   trashIconSvg,
 } from "./confirmDialog";
+import { harnessLogo, harnessName } from "./harnessLogo";
+
+type SessionRow = TraceSession & { harness?: ConcreteHarnessId };
+
+function plural(count: number, word: string, many = `${word}s`): string {
+  return `${count} ${count === 1 ? word : many}`;
+}
+
+function paintStatus(node: HTMLElement, s: SessionRow): void {
+  node.replaceChildren(el("span", "status-dot"), statusLabel(s.status, s.updatedAt));
+}
 
 const list = document.getElementById("session-list") as HTMLOListElement;
 const countEl = document.getElementById("session-count") as HTMLElement;
@@ -19,10 +32,10 @@ async function deleteSessionRequest(id: string): Promise<void> {
   try {
     res = await fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE" });
   } catch {
-    throw new Error("Couldn't reach the server to delete the session.");
+    throw new Error("No se pudo contactar con el servidor para eliminar la sesión.");
   }
   if (!res.ok) {
-    throw new Error(await httpErrorMessage(res, "Deleting session"));
+    throw new Error(await httpErrorMessage(res, "Eliminar la sesión"));
   }
 }
 
@@ -47,16 +60,16 @@ function deleteRowRequest(id: string, title: string): void {
   const children = countDescendantSessions(id);
   const description =
     children > 0
-      ? `Delete "${title}", its ${children} child subagent ${children === 1 ? "session" : "sessions"}, and all interactions? This cannot be undone.`
-      : `Delete "${title}" and all interactions? This cannot be undone.`;
+      ? `Se eliminarán «${title}», ${plural(children, "sesión de subagente", "sesiones de subagentes")} y todas sus interacciones. No se puede deshacer.`
+      : `Se eliminarán «${title}» y todas sus interacciones. No se puede deshacer.`;
   void confirmDestructiveAction({
-    title: "Delete session?",
+    title: "¿Eliminar la sesión?",
     description,
-    confirmLabel: "Delete session",
-    busyLabel: "Deleting…",
+    confirmLabel: "Eliminar sesión",
+    busyLabel: "Eliminando…",
     onConfirm: async () => {
       await deleteSessionRequest(id);
-      showToast(`Deleted "${title}".`, "info");
+      showToast(`Sesión «${title}» eliminada.`, "info");
       await load();
     },
   });
@@ -67,10 +80,10 @@ async function deleteAllSessionsRequest(): Promise<void> {
   try {
     res = await fetch("/api/sessions?confirm=all", { method: "DELETE" });
   } catch {
-    throw new Error("Couldn't reach the server to delete sessions.");
+    throw new Error("No se pudo contactar con el servidor para eliminar las sesiones.");
   }
   if (!res.ok) {
-    throw new Error(await httpErrorMessage(res, "Deleting all sessions"));
+    throw new Error(await httpErrorMessage(res, "Eliminar todas las sesiones"));
   }
 }
 
@@ -78,13 +91,13 @@ function deleteEverything(): void {
   if (sessions.length === 0) return;
   const total = sessions.length;
   void confirmDestructiveAction({
-    title: "Delete all sessions?",
-    description: `Delete all ${total} ${total === 1 ? "session" : "sessions"} and every stored interaction? This cannot be undone.`,
-    confirmLabel: "Delete all",
-    busyLabel: "Deleting…",
+    title: "¿Eliminar todas las sesiones?",
+    description: `Se eliminarán ${plural(total, "sesión", "sesiones")} y todas las interacciones guardadas. No se puede deshacer.`,
+    confirmLabel: "Eliminar todo",
+    busyLabel: "Eliminando…",
     onConfirm: async () => {
       await deleteAllSessionsRequest();
-      showToast(`Deleted ${total} ${total === 1 ? "session" : "sessions"}.`, "info");
+      showToast(`Se eliminaron ${plural(total, "sesión", "sesiones")}.`, "info");
       await load();
     },
   });
@@ -92,21 +105,14 @@ function deleteEverything(): void {
 
 deleteAllBtn?.addEventListener("click", deleteEverything);
 
-const STATUS_LABEL: Record<SessionStatus, string> = {
-  active: "Live",
-  completed: "Completed",
-  failed: "Failed",
-  stopped: "Stopped",
-};
+const relative = new Intl.RelativeTimeFormat("es", { numeric: "auto" });
+const absolute = new Intl.DateTimeFormat("es", { dateStyle: "medium", timeStyle: "short" });
 
-const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-const absolute = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" });
-
-let sessions: TraceSession[] = [];
+let sessions: SessionRow[] = [];
 
 function timeAgo(ts: number, now = Date.now()): string {
   const seconds = Math.round((ts - now) / 1000);
-  if (Math.abs(seconds) < 45) return "just now";
+  if (Math.abs(seconds) < 45) return "hace un momento";
   const minutes = Math.round(seconds / 60);
   if (Math.abs(minutes) < 60) return relative.format(minutes, "minute");
   const hours = Math.round(minutes / 60);
@@ -121,9 +127,9 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
   return node;
 }
 
-function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
+function renderRow(s: SessionRow, depth = 0): HTMLLIElement {
   const isChild = Boolean(s.parentSessionId);
-  const sessionTitle = s.title || "Untitled session";
+  const sessionTitle = s.title || "Sesión sin título";
   const li = document.createElement("li");
   if (isChild) {
     li.classList.add("session-child");
@@ -133,7 +139,9 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   link.href = `/?session=${encodeURIComponent(s.id)}`;
 
   const status = el("span", "session-status");
-  status.append(el("span", "status-dot"), STATUS_LABEL[s.status] ?? s.status);
+  status.dataset.sessionId = s.id;
+  paintStatus(status, s);
+  if (statusLabel(s.status, s.updatedAt) === "Inactiva") link.classList.replace("status-active", "status-idle");
 
   const main = el("span", "session-main");
   const title = el("span", "session-title");
@@ -146,9 +154,10 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   }
   main.append(title);
   const meta = el("span", "session-meta");
-  meta.append(el("span", "", [s.agentName, s.model].filter(Boolean).join(" · ")));
+  const agent = s.harness ? harnessName(s.harness) : s.agentName;
+  meta.append(harnessLogo(s.harness), el("span", "", [agent, s.model].filter(Boolean).join(" · ")));
   if (isChild) {
-    meta.append(el("span", "session-subagent-badge", "subagent"));
+    meta.append(el("span", "session-subagent-badge", "subagente"));
   }
   if (s.workspaceRoot) {
     // LRM marks keep leading "/" in place inside the rtl (start-truncating) box.
@@ -160,8 +169,8 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
 
   const stats = el("span", "session-stats");
   stats.append(
-    el("span", "", `${s.eventCount} ${s.eventCount === 1 ? "step" : "steps"}`),
-    el("span", "", `${s.filesEdited} ${s.filesEdited === 1 ? "file" : "files"} edited`),
+    el("span", "", plural(s.eventCount, "paso")),
+    el("span", "", plural(s.filesEdited, "archivo editado", "archivos editados")),
     el("span", "stat-add", `+${s.totalAdditions}`),
     el("span", "stat-del", `−${s.totalDeletions}`),
   );
@@ -177,8 +186,8 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   deleteBtn.type = "button";
   deleteBtn.className = "session-delete";
   deleteBtn.innerHTML = trashIconSvg();
-  deleteBtn.title = `Delete "${sessionTitle}" and all its interactions`;
-  deleteBtn.setAttribute("aria-label", `Delete "${sessionTitle}"`);
+  deleteBtn.title = `Eliminar «${sessionTitle}» y todas sus interacciones`;
+  deleteBtn.setAttribute("aria-label", `Eliminar «${sessionTitle}»`);
   deleteBtn.addEventListener("click", (ev) => {
     ev.preventDefault();
     deleteRowRequest(s.id, sessionTitle);
@@ -191,10 +200,10 @@ function renderRow(s: TraceSession, depth = 0): HTMLLIElement {
   return li;
 }
 
-function orderHierarchical(all: TraceSession[]): Array<{ session: TraceSession; depth: number }> {
+function orderHierarchical(all: SessionRow[]): Array<{ session: SessionRow; depth: number }> {
   const knownIds = new Set(all.map((s) => s.id));
-  const childrenByParent = new Map<string, TraceSession[]>();
-  const roots: TraceSession[] = [];
+  const childrenByParent = new Map<string, SessionRow[]>();
+  const roots: SessionRow[] = [];
 
   for (const s of all) {
     if (s.parentSessionId && knownIds.has(s.parentSessionId)) {
@@ -206,9 +215,9 @@ function orderHierarchical(all: TraceSession[]): Array<{ session: TraceSession; 
     }
   }
 
-  const ordered: Array<{ session: TraceSession; depth: number }> = [];
+  const ordered: Array<{ session: SessionRow; depth: number }> = [];
   const visited = new Set<string>();
-  const visit = (s: TraceSession, depth: number): void => {
+  const visit = (s: SessionRow, depth: number): void => {
     if (visited.has(s.id)) return;
     visited.add(s.id);
     ordered.push({ session: s, depth });
@@ -231,19 +240,18 @@ function render(): void {
   );
   emptyEl.classList.toggle("hidden", sessions.length > 0);
   if (deleteAllBtn) deleteAllBtn.disabled = sessions.length === 0;
-  const live = sessions.filter((s) => s.status === "active").length;
+  const live = sessions.filter((s) => statusLabel(s.status, s.updatedAt) === "En vivo").length;
   countEl.textContent =
     sessions.length === 0
       ? ""
-      : `${sessions.length} ${sessions.length === 1 ? "session" : "sessions"}` +
-        (live > 0 ? ` · ${live} live` : "");
+      : plural(sessions.length, "sesión", "sesiones") + (live > 0 ? ` · ${live} en vivo` : "");
 }
 
 async function load(): Promise<void> {
   try {
     const res = await fetch("/api/sessions");
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    sessions = ((await res.json()) as { sessions: TraceSession[] }).sessions;
+    sessions = ((await res.json()) as { sessions: SessionRow[] }).sessions;
     errorEl.classList.add("hidden");
     render();
   } catch {
@@ -267,11 +275,11 @@ function connect(): void {
   const es = new EventSource("/api/stream");
   es.addEventListener("open", () => {
     livePill.classList.add("connected");
-    liveLabel.textContent = "Live";
+    liveLabel.textContent = "En vivo";
   });
   es.addEventListener("error", () => {
     livePill.classList.remove("connected");
-    liveLabel.textContent = "Reconnecting";
+    liveLabel.textContent = "Reconectando";
   });
   for (const type of ["session_created", "session_updated", "session_deleted", "event_deleted", "event"]) {
     es.addEventListener(type, scheduleLoad);
@@ -288,6 +296,10 @@ setInterval(() => {
       `time.session-time[data-session-id="${CSS.escape(s.id)}"]`,
     );
     if (timeEl) timeEl.textContent = timeAgo(s.updatedAt);
+    const statusEl = list.querySelector<HTMLElement>(`.session-status[data-session-id="${CSS.escape(s.id)}"]`);
+    if (!statusEl) continue;
+    paintStatus(statusEl, s);
+    if (statusLabel(s.status, s.updatedAt) === "Inactiva") statusEl.closest("a")?.classList.replace("status-active", "status-idle");
   }
 }, 30_000);
 

@@ -1,15 +1,22 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export const PROJECT_CONFIG_FILENAME = "config.json";
+export const DEFAULT_SERVER_URL = "http://127.0.0.1:4317";
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 export interface ProjectConfig {
   version: 1;
   scope: "project";
   harness?: string;
   dbPath: string;
+  serverUrl?: string;
 }
+
+export type DbScope = { kind: "project"; root: string } | { kind: "user" } | { kind: "custom" };
 
 export interface DataDirOptions {
   create?: boolean;
@@ -26,16 +33,52 @@ export function projectConfigPath(projectDir: string): string {
   return join(projectDataDir(projectDir), PROJECT_CONFIG_FILENAME);
 }
 
-export function hasProjectScope(projectDir: string): boolean {
+export function canonicalPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+export function isLoopbackUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username &&
+      !url.password &&
+      LOOPBACK_HOSTS.has(url.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isHomeDir(path: string, homeDir: string = homedir()): boolean {
+  return canonicalPath(path) === canonicalPath(homeDir);
+}
+
+function isOwnFile(path: string): boolean {
+  try {
+    const { uid } = statSync(path);
+    return process.getuid === undefined || uid === process.getuid();
+  } catch {
+    return false;
+  }
+}
+
+export function hasProjectScope(projectDir: string, homeDir?: string): boolean {
   const root = findProjectRoot(projectDir);
+  if (isHomeDir(root, homeDir)) return false;
   const dir = projectDataDir(root);
-  return existsSync(join(dir, PROJECT_CONFIG_FILENAME)) || existsSync(join(dir, "traces.db"));
+  return isOwnFile(join(dir, PROJECT_CONFIG_FILENAME)) || isOwnFile(join(dir, "traces.db"));
 }
 
 export function readProjectConfig(projectDir: string): ProjectConfig | undefined {
   const root = findProjectRoot(projectDir);
   const cfgPath = projectConfigPath(root);
-  if (!existsSync(cfgPath)) return undefined;
+  if (!isOwnFile(cfgPath)) return undefined;
   try {
     const parsed: unknown = JSON.parse(readFileSync(cfgPath, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
@@ -48,6 +91,9 @@ export function readProjectConfig(projectDir: string): ProjectConfig | undefined
       scope: "project",
       ...(typeof rec.harness === "string" && rec.harness.trim() ? { harness: rec.harness } : {}),
       dbPath: rec.dbPath,
+      ...(typeof rec.serverUrl === "string" && isLoopbackUrl(rec.serverUrl)
+        ? { serverUrl: rec.serverUrl.replace(/\/+$/, "") }
+        : {}),
     };
   } catch {
     return undefined;
@@ -73,6 +119,9 @@ export function writeProjectConfig(
     scope: "project",
     ...(config.harness ?? existing?.harness ? { harness: config.harness ?? existing?.harness } : {}),
     dbPath: config.dbPath ?? existing?.dbPath ?? ".what-ai-do/traces.db",
+    ...(config.serverUrl ?? existing?.serverUrl
+      ? { serverUrl: config.serverUrl ?? existing?.serverUrl }
+      : {}),
   };
   const cfgPath = projectConfigPath(root);
   mkdirSync(dirname(cfgPath), { recursive: true });
@@ -120,10 +169,26 @@ export function packageRoot(): string {
   return resolve(import.meta.dir, "..");
 }
 
+function mainRepoRoot(root: string): string {
+  try {
+    const dotGit = join(root, ".git");
+    const gitDir = resolve(root, readFileSync(dotGit, "utf8").replace(/^gitdir:/, "").trim());
+    const backRef = resolve(gitDir, readFileSync(join(gitDir, "gitdir"), "utf8").trim());
+    if (canonicalPath(backRef) !== canonicalPath(dotGit)) return root;
+    const commonDir = resolve(gitDir, readFileSync(join(gitDir, "commondir"), "utf8").trim());
+    return basename(commonDir) === ".git" ? dirname(commonDir) : root;
+  } catch {
+    return root;
+  }
+}
+
 export function findProjectRoot(cwd: string): string {
   let current = resolve(cwd);
   while (true) {
     if (existsSync(join(current, ".git"))) {
+      return mainRepoRoot(current);
+    }
+    if (isOwnFile(projectConfigPath(current)) && !isHomeDir(current)) {
       return current;
     }
     const parent = dirname(current);
@@ -132,4 +197,43 @@ export function findProjectRoot(cwd: string): string {
     }
     current = parent;
   }
+}
+
+export function projectId(root: string): string {
+  return createHash("sha256").update(canonicalPath(root)).digest("hex").slice(0, 16);
+}
+
+export function defaultProjectServerUrl(projectDir: string): string {
+  const hash = createHash("sha256").update(canonicalPath(findProjectRoot(projectDir))).digest();
+  return `http://127.0.0.1:${20000 + (hash.readUInt32BE(0) % 10000)}`;
+}
+
+export function resolveServerUrl(projectDir: string = process.cwd()): string {
+  const url =
+    process.env.WHAT_AI_DO_URL?.trim() ||
+    readProjectConfig(projectDir)?.serverUrl ||
+    DEFAULT_SERVER_URL;
+  return url.replace(/\/+$/, "");
+}
+
+export function dbScope(dbPath: string, homeDir: string = homedir()): DbScope {
+  if (dbPath === ":memory:") return { kind: "custom" };
+  const dir = canonicalPath(dirname(resolve(dbPath)));
+  const userDirs = [process.env.WHAT_AI_DO_HOME?.trim(), join(homeDir, ".what-ai-do")];
+  if (userDirs.some((userDir) => userDir && canonicalPath(userDir) === dir)) return { kind: "user" };
+  if (basename(dir) !== ".what-ai-do") return { kind: "custom" };
+  return { kind: "project", root: canonicalPath(findProjectRoot(dirname(dir))) };
+}
+
+export function acceptsWorkspace(scope: DbScope, workspaceRoot: string | undefined): boolean {
+  if (scope.kind === "custom" || !workspaceRoot) return true;
+  if (scope.kind === "user") return !hasProjectScope(workspaceRoot);
+  return canonicalPath(findProjectRoot(workspaceRoot)) === scope.root;
+}
+
+export function projectServerPort(dbPath: string): number | undefined {
+  const scope = dbScope(dbPath);
+  if (scope.kind !== "project") return undefined;
+  const url = readProjectConfig(scope.root)?.serverUrl;
+  return url ? Number(new URL(url).port) || undefined : undefined;
 }

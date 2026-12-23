@@ -1,3 +1,4 @@
+import { truncateThought } from "../../capture/redaction";
 import type { HookPhase, NormalizedHook, NormalizedToolKind } from "../types";
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -124,13 +125,19 @@ export function normalizeClaudeHook(raw: unknown): NormalizedHook | null {
 
   if (phase === "prompt") {
     const prompt = pickString(obj, ["prompt", "user_prompt", "lastUserInput"]);
-    if (!prompt) return null;
+    if (!prompt || prompt.startsWith("<task-notification>")) return null;
     result.prompt = prompt;
+    const requestId = pickString(obj, ["prompt_id"]);
+    if (requestId) result.requestId = requestId;
     return result;
   }
 
   if (phase === "session_end" || phase === "subagent_stop") {
-    const reason = pickString(obj, ["reason", "summary"]);
+    const finalMessage =
+      phase === "subagent_stop" ? pickString(obj, ["last_assistant_message"]) : undefined;
+    const reason = finalMessage
+      ? truncateThought(finalMessage).detail
+      : pickString(obj, ["reason", "summary"]);
     result.outcome = {
       status: "ok",
       ...(reason ? { text: reason } : {}),
@@ -165,8 +172,11 @@ export function normalizeClaudeHook(raw: unknown): NormalizedHook | null {
         eventName === "PostToolUseFailure"
           ? extractText(obj.error ?? obj.tool_response)
           : extractText(obj.tool_response);
+      const childId =
+        result.tool.kind === "subagent" && responseObj ? pickString(responseObj, ["agentId"]) : undefined;
       result.outcome = {
         status: isFailure || (exitCode !== undefined && exitCode !== 0) ? "error" : "ok",
+        ...(childId ? { runIds: [childId] } : {}),
         ...(exitCode !== undefined ? { exitCode } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
         ...(text !== undefined ? { text } : {}),

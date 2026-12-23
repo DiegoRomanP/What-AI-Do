@@ -28,6 +28,7 @@ import {
 import type { TraceBus } from "../store/bus";
 import type { TraceStore } from "../store/sqlite";
 import { analyzeProcesses } from "../wad/analyzer";
+import { acceptsWorkspace, dbScope } from "../paths";
 
 export interface McpServerDeps {
   store: TraceStore;
@@ -182,6 +183,9 @@ export function createMcpServer({
       },
     },
     async ({ title, agentName, model, workspaceRoot, prompt }) => {
+      if (!acceptsWorkspace(dbScope(store.path), workspaceRoot)) {
+        return { ...jsonContent({ ok: false, error: "Workspace belongs to another project" }), isError: true };
+      }
       const session = store.createSession({
         title: redactSecrets(title),
         agentName: redactSecrets(agentName),

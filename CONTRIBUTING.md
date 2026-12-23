@@ -11,16 +11,10 @@ bun test
 bun run typecheck
 ```
 
-`bun test` does not pick up the harness contract suite, because its file name does not match the test pattern. Run it separately:
+`bun test` includes the harness contract suite (`tests/harness-contract.tck.test.ts`). To run only that suite:
 
 ```bash
-bun test ./tests/harness-contract.tck.ts
-```
-
-If you run the tests from inside a coding agent, its environment variables change harness detection. Under Claude Code, `project scope auto-detection ignores unrelated homeDir harnesses` fails for this reason. Unset them first:
-
-```bash
-env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT bun test
+bun test ./tests/harness-contract.tck.test.ts
 ```
 
 ## Adding a Provider

@@ -37,7 +37,7 @@ describe("built web viewer", () => {
     const html = await htmlRes.text();
     expect(html).toContain('id="graph-svg"');
     expect(html).toContain('id="inspector"');
-    expect(html).toContain("Export .excalidraw");
+    expect(html).toContain("Exportar .excalidraw");
 
     const cssRes = await fetch(`${running.url}/styles.css`);
     expect(cssRes.status).toBe(200);
@@ -78,7 +78,7 @@ describe("built web viewer", () => {
 
     expect(viewerHtml).toContain('<svg class="brand-mark"');
     expect(viewerHtml).toContain('id="delete-session-btn"');
-    expect(viewerHtml).toContain('aria-label="Delete this interaction"');
+    expect(viewerHtml).toContain('aria-label="Eliminar esta interacción"');
     expect(sessionsHtml).toContain('class="sessions-title-group"');
     expect(sessionsHtml).toContain('id="delete-all-btn"');
     expect(sessionsHtml).toContain("<svg");
@@ -106,8 +106,8 @@ describe("built web viewer", () => {
 
   test("built viewer supports subagent branches and hierarchical sessions", async () => {
     const html = await (await fetch(`${running.url}/`)).text();
-    expect(html).toContain('data-filter="subagent"');
-    expect(html).toContain(">Subagents<");
+    expect(html).toContain('data-filter="delegate"');
+    expect(html).toContain(">Delegar<");
 
     const css = await (await fetch(`${running.url}/styles.css`)).text();
     expect(css).toContain(".branch-frame");
@@ -118,12 +118,57 @@ describe("built web viewer", () => {
     expect(appJs).toContain("toggleBranch");
     expect(appJs).toContain("isBranchCollapsed");
     expect(appJs).toContain("branch-frame");
-    expect(appJs).toContain("SUBAGENT");
+    expect(appJs).toContain("Desplegar");
     expect(appJs).toContain("subagent");
 
     const sessionsJs = await (await fetch(`${running.url}/sessions.js`)).text();
     expect(sessionsJs).toContain("session-child");
     expect(sessionsJs).toContain("session-subagent-badge");
     expect(sessionsJs).toContain("↳");
+  });
+
+  test("opens on the activity tab and keeps the graph as a second tab", async () => {
+    const html = await (await fetch(`${running.url}/`)).text();
+    expect(html).toContain('lang="es"');
+    expect(html).toMatch(/id="tab-activity"[^>]*aria-selected="true"/);
+    expect(html).toMatch(/id="tab-graph"[^>]*aria-selected="false"/);
+    expect(html).toContain('id="activity-panel"');
+    for (const filter of ["all", "explore", "edit", "run", "verify", "delegate"]) {
+      expect(html).toContain(`data-filter="${filter}"`);
+    }
+  });
+
+  test("shows the viewer and the session list in Spanish with harness logos", async () => {
+    const sessionsHtml = await (await fetch(`${running.url}/sessions`)).text();
+    expect(sessionsHtml).toContain('lang="es"');
+    expect(sessionsHtml).toContain("<h1>Sesiones</h1>");
+    expect(sessionsHtml).toContain("Eliminar todo");
+
+    const appJs = await (await fetch(`${running.url}/app.js`)).text();
+    const sessionsJs = await (await fetch(`${running.url}/sessions.js`)).text();
+    expect(sessionsJs).toContain("harness-logo");
+    for (const text of ["Cancelar", "Mejorar", "Hallazgos", "Propuestas", "Unificado", "Proponer mejora"]) {
+      expect(appJs).toContain(text);
+    }
+    expect(sessionsJs).toContain("¿Eliminar la sesión?");
+
+    for (const text of [
+      ">Cancel<",
+      "Try again",
+      "Delete all",
+      "Delete session",
+      "Untitled session",
+      "just now",
+      "Couldn't",
+      "No proposals yet",
+      "Propose improvement",
+      ">Unified<",
+      "Sensitive file detected",
+      "failed (HTTP",
+    ]) {
+      expect(appJs).not.toContain(text);
+      expect(sessionsJs).not.toContain(text);
+      expect(sessionsHtml).not.toContain(text);
+    }
   });
 });

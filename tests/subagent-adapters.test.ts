@@ -91,7 +91,7 @@ describe("Subagent capture adapters", () => {
       expect(child?.agentType).toBe("subagent");
       expect(child?.agentName).toBe("pi-subagent");
       expect(child?.workspaceRoot).toBe(dir);
-      expect(child?.title).toBe(`Subagent · ${basename(dir)}`);
+      expect(child?.title).toBe(`Subagente · ${basename(dir)}`);
 
       const events = store.getSessionEvents("pi-child-1");
       const readEv = events.find((event) => event.type === "file_read");
@@ -234,7 +234,7 @@ describe("Subagent capture adapters", () => {
       expect(child?.agentType).toBe("Explore");
       expect(child?.runId).toBe("agent-1");
       expect(child?.agentName).toBe("claude-Explore");
-      expect(child?.title).toBe(`Subagent · Explore · ${basename(dir)}`);
+      expect(child?.title).toBe(`Subagente · Explore · ${basename(dir)}`);
 
       await handleHookPayload(
         {
@@ -364,7 +364,7 @@ describe("Subagent capture adapters", () => {
       expect(child?.agentType).toBe("build");
       expect(child?.agentName).toBe("opencode-build");
       expect(child?.workspaceRoot).toBe(dir);
-      expect(child?.title).toBe("Subagent · build · Fix bug");
+      expect(child?.title).toBe("Subagente · build · Fix bug");
 
       handleOpencodeToolAfter(
         {

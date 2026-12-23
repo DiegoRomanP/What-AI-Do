@@ -11,6 +11,8 @@ const OPENCODE_PLUGIN_PATH = join(REPO_ROOT, "adapters", "opencode-plugin.ts");
 const CLAUDE_HOOK_EVENTS = [
   "PreToolUse",
   "PostToolUse",
+  "PostToolUseFailure",
+  "UserPromptSubmit",
   "SubagentStart",
   "SubagentStop",
   "Stop",
@@ -105,7 +107,7 @@ describe("installForPlatform", () => {
     expect(second.actions[0].kind).toBe("skip");
   });
 
-  test("claude creates settings.json with all six hook events and absolute hook-cli path", () => {
+  test("claude creates settings.json with every hook event and absolute hook-cli path", () => {
     const { homeDir, projectDir } = makeTempDirs();
     const settingsPath = join(homeDir, ".claude", "settings.json");
 
@@ -116,7 +118,7 @@ describe("installForPlatform", () => {
       authToken: "tok-123",
     });
 
-    expect(result.actions).toHaveLength(1);
+    expect(result.actions).toHaveLength(2);
     expect(result.actions[0]).toMatchObject({ kind: "merge", path: settingsPath });
 
     const raw = readFileSync(settingsPath, "utf8");
@@ -127,13 +129,13 @@ describe("installForPlatform", () => {
         Array<{ matcher?: string; hooks: Array<{ type: string; command: string }> }>
       >;
     };
-    const expectedCommand = `WHAT_AI_DO_URL="${SERVER_URL}" WHAT_AI_DO_TOKEN="tok-123" bun "${HOOK_CLI_PATH}" --source claude-hook`;
+    const expectedCommand = `bun "${HOOK_CLI_PATH}" --source claude-hook`;
 
     for (const event of CLAUDE_HOOK_EVENTS) {
       const entries = parsed.hooks[event];
       expect(Array.isArray(entries)).toBe(true);
       expect(entries).toHaveLength(1);
-      if (event === "PreToolUse" || event === "PostToolUse") {
+      if (event === "PreToolUse" || event === "PostToolUse" || event === "PostToolUseFailure") {
         expect(entries[0].matcher).toBe("*");
       } else {
         expect(entries[0].matcher).toBeUndefined();

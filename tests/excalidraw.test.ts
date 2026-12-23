@@ -78,4 +78,31 @@ describe("exportToExcalidraw", () => {
       expect(elementIds.has(arrow.endBinding!.elementId)).toBe(true);
     }
   });
+
+  test("labels nodes with their action number and wraps long sentences", () => {
+    const description = "Comprueba que el servidor rechaza los eventos que llegan de otro proyecto distinto";
+    const session = {
+      id: "s",
+      title: "t",
+      agentName: "a",
+      status: "completed" as const,
+      createdAt: 1,
+      updatedAt: 2,
+      eventCount: 2,
+      filesEdited: 0,
+      totalAdditions: 0,
+      totalDeletions: 0,
+    };
+    const graph = compileGraph(session, [
+      { id: "1", sessionId: "s", seq: 1, type: "session_start", source: "mcp", timestamp: 1, payload: { title: "t", agentName: "a" } },
+      { id: "2", sessionId: "s", seq: 2, type: "command", source: "mcp", timestamp: 2, payload: { command: "bun test", status: "ok", description } },
+    ]);
+
+    const labels = exportToExcalidraw(graph).elements.flatMap((el) => (el.type === "text" && el.containerId ? [el.text!] : []));
+    expect(labels[0].startsWith("t\n")).toBe(true);
+    const lines = labels[1].split("\n");
+    expect(lines[0].startsWith("#1 Comprueba")).toBe(true);
+    expect(lines.length).toBeLessThanOrEqual(4);
+    expect(lines.every((line) => line.length <= 30)).toBe(true);
+  });
 });

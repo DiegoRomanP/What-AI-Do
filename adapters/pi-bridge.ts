@@ -9,6 +9,7 @@ import {
   readAuthToken,
   resolveToolPath,
 } from "./core";
+import { resolveServerUrl } from "../src/paths";
 
 /**
  * Strictly passive Pi extension bridge for mcp-what-ai-do.
@@ -122,7 +123,7 @@ function deriveChildSessionIdFromContext(ctx: Record<string, unknown>): string |
 }
 
 export default function piBridgeExtension(pi: PiExtensionLike): void {
-  const serverUrl = (process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317").replace(/\/+$/, "");
+  const serverUrl = resolveServerUrl();
   const authToken = readAuthToken() ?? "";
   const isSubagent =
     process.env.PI_SUBAGENT_CHILD === "1" || Boolean(process.env.PI_SUBAGENT_PARENT_SESSION);
@@ -139,7 +140,7 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
   let currentTurn = 0;
   let sessionMeta: BridgeSessionMeta = isSubagent
     ? {
-        title: `Subagent · ${basename(process.cwd())}`,
+        title: `Subagente · ${basename(process.cwd())}`,
         agentName: "pi-subagent",
         workspaceRoot: process.cwd(),
         parentSessionId,
@@ -184,7 +185,7 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
           sessionIdResolved = true;
         }
         sessionMeta = {
-          title: `Subagent · ${basename(cwd)}`,
+          title: `Subagente · ${basename(cwd)}`,
           agentName: "pi-subagent",
           model: modelObj?.id ?? modelObj?.name,
           workspaceRoot: cwd,
