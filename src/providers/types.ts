@@ -45,6 +45,7 @@ export interface InstallContext {
   dryRun: boolean;
   remove?: boolean;
   serverUrl?: string;
+  env?: Record<string, string | undefined>;
 }
 
 export interface InstallAction {

@@ -191,7 +191,6 @@ Read-only analysis:
 - `bun run typecheck`
 - `bun run build:web`
 - `bun test`
-- `bun test ./tests/harness-contract.tck.ts` (not included in `bun test`)
 - `bun run src/cli.ts doctor --json`
 - `bun run src/cli.ts wad analyze --json`
 - `bun run src/cli.ts wad evaluate --project . --platform pi --json`

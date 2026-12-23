@@ -483,6 +483,7 @@ export interface SetupOptions {
   dryRun?: boolean;
   remove?: boolean;
   serverUrl?: string;
+  env?: Record<string, string | undefined>;
 }
 
 export interface SetupResult {
@@ -517,7 +518,7 @@ export function inspectProvider(id: ProviderId, ctx: InstallContext): ProviderSt
 }
 
 export function detectInstalledProviders(ctx: InstallContext): ProviderId[] {
-  const detection = detectHarness({ cwd: ctx.projectDir, homeDir: ctx.homeDir });
+  const detection = detectHarness({ cwd: ctx.projectDir, homeDir: ctx.homeDir, env: ctx.env });
   if (ctx.scope === "project") {
     if (detection.scope === "env" && detection.harness !== "generic") {
       return [detection.harness];
@@ -537,6 +538,7 @@ export function setupProviders(opts: SetupOptions = {}): SetupResult {
     dryRun: opts.dryRun === true,
     remove: opts.remove === true,
     serverUrl: opts.serverUrl,
+    env: opts.env,
   };
 
   const warnings: string[] = [];

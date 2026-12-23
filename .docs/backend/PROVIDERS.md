@@ -20,7 +20,7 @@ All agent integrations implement `HarnessAdapter` (`src/harness/types.ts`), regi
 1. Add its normalizer in `src/providers/<id>/normalize.ts` (if it uses lifecycle hooks).
 2. Create `src/harness/adapters/<id>.ts` implementing `HarnessAdapter` using `src/infra/*`.
 3. Register it in `src/harness/adapters/index.ts` and add its ID in the places listed in [CONTRIBUTING.md](../../CONTRIBUTING.md#adding-a-provider).
-4. Run `bun test ./tests/harness-contract.tck.ts` to verify isolation, idempotency, clean removal, `inspect()`, and `verify()` contracts automatically.
+4. Run `bun test ./tests/harness-contract.tck.test.ts` to verify isolation, idempotency, clean removal, `inspect()`, and `verify()` contracts automatically.
 
 ## Supported Harnesses
 

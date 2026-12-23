@@ -201,8 +201,20 @@ describe("F3 setup installer", () => {
     mkdirSync(join(homeDir, ".codex"), { recursive: true });
     mkdirSync(join(projectDir, ".agents", "plugins"), { recursive: true });
 
-    const res = setupProviders({ scope: "project", homeDir, projectDir, dryRun: true });
+    const res = setupProviders({ scope: "project", homeDir, projectDir, dryRun: true, env: {} });
     expect(res.targets).toEqual(["antigravity"]);
+  });
+
+  test("project scope auto-detection follows the harness marker in the given env", () => {
+    const { homeDir, projectDir } = makeEnvDirs();
+    const res = setupProviders({
+      scope: "project",
+      homeDir,
+      projectDir,
+      dryRun: true,
+      env: { CODEX_HOME: "/tmp/codex" },
+    });
+    expect(res.targets).toEqual(["codex"]);
   });
 });
 
