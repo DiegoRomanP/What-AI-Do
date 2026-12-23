@@ -6,6 +6,7 @@ import type { EventSource } from "../src/graph/types";
 import type { NormalizedHook, ProviderId } from "../src/providers/types";
 import { MAX_CAPTURE_BYTES, isBinaryContent, isSensitivePath } from "../src/capture/redaction";
 import { getHarness, isProviderId, resolveHarnessBySource } from "../src/harness/registry";
+import { lastUserStep } from "../src/providers/antigravity/transcript";
 import { resolveServerUrl } from "../src/paths";
 import {
   displayPath,
@@ -257,6 +258,9 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
   }
 
   if (normalized.prompt && !isChild) {
+    const requestId =
+      normalized.requestId ??
+      (normalized.phase === "prompt" ? crypto.randomUUID() : await lastUserStep(normalized.transcriptPath));
     await postIngest(authOptions, {
       sessionId: normalized.sessionId,
       session: sessionMeta,
@@ -267,6 +271,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
           summary: normalized.prompt.slice(0, 120),
           detail: normalized.prompt.slice(0, 4000),
           kind: "prompt",
+          requestId,
         },
       },
     });

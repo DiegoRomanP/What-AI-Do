@@ -22,6 +22,8 @@ export interface NormalizedHook {
   cwd: string;
   projectDir?: string;
   callId?: string;
+  requestId?: string;
+  transcriptPath?: string;
   tool?: {
     kind: NormalizedToolKind;
     name: string;

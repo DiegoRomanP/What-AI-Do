@@ -58,6 +58,7 @@ export interface ThoughtPayload {
   summary: string;
   detail: string;
   kind?: "prompt" | "plan" | "thinking" | "decision" | "response";
+  requestId?: string;
 }
 
 export interface ExplorePayload extends Described {

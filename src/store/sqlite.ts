@@ -553,9 +553,10 @@ export class TraceStore {
     const isRunning = input.state === "running";
 
     if (input.type === "thought") {
-      const { kind, detail } = input.payload as ThoughtPayload;
+      const { kind, detail, requestId } = input.payload as ThoughtPayload;
       const last = kind === "prompt" ? this.findLastPrompt(sessionId) : undefined;
-      if (last && (last.payload as ThoughtPayload).detail === detail) {
+      const previous = last?.payload as ThoughtPayload | undefined;
+      if (previous && previous.detail === detail && (!requestId || previous.requestId === requestId)) {
         return last as TraceEvent<T>;
       }
     }

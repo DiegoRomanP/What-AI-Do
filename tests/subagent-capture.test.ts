@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleHookPayload, type HookPayload } from "../adapters/hook-cli";
@@ -394,7 +394,7 @@ describe("hook capture", () => {
   test("stores the Claude prompt and the subagent final message", async () => {
     await withCapture(async ({ dir, store, claude }) => {
       await claude({ hook_event_name: "UserPromptSubmit", session_id: "cl", cwd: dir, prompt: "Ship it" });
-      expect(payloadsOf(store, "cl", "thought")).toEqual([
+      expect(payloadsOf(store, "cl", "thought")).toMatchObject([
         { summary: "Ship it", detail: "Ship it", kind: "prompt" },
       ]);
 
@@ -691,6 +691,52 @@ describe("antigravity subagents end to end", () => {
         }),
       );
       expect(linkOf(store, "cl::inner")).toEqual(["cl::outer", "tu-inner"]);
+    });
+  });
+});
+
+describe("repeated user requests", () => {
+  const groupsOf = (store: TraceStore, sessionId: string) =>
+    compileActivity(store.getSessionTree(sessionId)!).groups.map((group) => group.prompt);
+
+  test("every Claude submission is recorded, even with the same text", async () => {
+    await withCapture(async ({ dir, store, claude }) => {
+      const submit = (promptId?: string) =>
+        claude({
+          hook_event_name: "UserPromptSubmit",
+          session_id: "rep",
+          cwd: dir,
+          prompt: "continúa",
+          ...(promptId ? { prompt_id: promptId } : {}),
+        });
+      await submit("p-1");
+      await submit("p-1");
+      await submit("p-2");
+      await submit();
+      expect(groupsOf(store, "rep")).toEqual(["continúa", "continúa", "continúa"]);
+    });
+  });
+
+  test("an Antigravity request is recorded once per user input in its transcript", async () => {
+    await withCapture(async ({ dir, store, antigravity }) => {
+      const transcriptPath = join(dir, "transcript_full.jsonl");
+      const line = (step: number, type: string) => `${JSON.stringify({ step_index: step, type })}\n`;
+      writeFileSync(transcriptPath, line(0, "USER_INPUT") + line(1, "PLANNER_RESPONSE"));
+      const root = inConversation(dir, "root-conv");
+      const read = (id: string) =>
+        antigravity(
+          root("PreToolUse", {
+            transcriptPath,
+            lastUserInput: "continúa",
+            toolCall: { id, name: "view_file", args: { Path: "a.ts" } },
+          }),
+        );
+      await read("a");
+      await read("b");
+      expect(groupsOf(store, "root-conv")).toEqual(["continúa"]);
+      appendFileSync(transcriptPath, line(10, "USER_INPUT"));
+      await read("c");
+      expect(groupsOf(store, "root-conv")).toEqual(["continúa", "continúa"]);
     });
   });
 });

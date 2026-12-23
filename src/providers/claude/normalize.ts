@@ -127,6 +127,8 @@ export function normalizeClaudeHook(raw: unknown): NormalizedHook | null {
     const prompt = pickString(obj, ["prompt", "user_prompt", "lastUserInput"]);
     if (!prompt || prompt.startsWith("<task-notification>")) return null;
     result.prompt = prompt;
+    const requestId = pickString(obj, ["prompt_id"]);
+    if (requestId) result.requestId = requestId;
     return result;
   }
 

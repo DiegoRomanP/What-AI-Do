@@ -171,6 +171,7 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
   const cwd = explicitCwd ?? projectDir ?? process.cwd();
   const model = pickString(obj, ["modelName", "model"]);
   const prompt = pickString(obj, ["lastUserInput", "prompt", "userInput"]);
+  const transcriptPath = pickString(obj, ["transcriptPath"]);
 
   const toolCall = asRecord(obj.toolCall);
   const callId =
@@ -186,6 +187,7 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
     ...(callId ? { callId } : {}),
     ...(model ? { model } : {}),
     ...(prompt ? { prompt } : {}),
+    ...(transcriptPath ? { transcriptPath } : {}),
   };
 
   if (phase === "prompt") return prompt ? result : null;

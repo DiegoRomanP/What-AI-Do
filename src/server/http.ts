@@ -210,6 +210,8 @@ function normalizeIngestEvent(raw: RawIngestEvent): TraceEventInput {
         summary: rawSummary ? truncateThought(rawSummary).summary : bounded.summary,
         detail: bounded.detail,
         kind: (raw.payload.kind as ThoughtPayload["kind"]) ?? "thinking",
+        requestId:
+          typeof raw.payload.requestId === "string" ? raw.payload.requestId.slice(0, 128) : undefined,
       };
       return { ...base, type: "thought", payload };
     }
