@@ -1,6 +1,7 @@
 # Plan: visor claro, subagentes trazables y corrección de aislamiento
 
 - **Estado:** aprobado · 2026-12-23
+- **Correcciones pendientes:** `.plans/fixes/activity-view-defects.md`
 
 ## Contexto
 
