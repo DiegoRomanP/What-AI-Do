@@ -1,21 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import type { SubagentPayload } from "../src/graph/types";
-
-function findRootForToken(cwd: string): string {
-  let current = resolve(cwd);
-  while (true) {
-    if (existsSync(join(current, ".git"))) {
-      return current;
-    }
-    const parent = dirname(current);
-    if (parent === current) {
-      return resolve(cwd);
-    }
-    current = parent;
-  }
-}
+import { findProjectRoot } from "../src/paths";
 
 export function readAuthToken(explicit?: string, projectDir?: string): string | undefined {
   const fromArg = explicit?.trim();
@@ -33,7 +20,7 @@ export function readAuthToken(explicit?: string, projectDir?: string): string | 
     } catch {
     }
   }
-  const candidateRoot = findRootForToken(projectDir ?? process.cwd());
+  const candidateRoot = findProjectRoot(projectDir ?? process.cwd());
   const projectData = join(candidateRoot, ".what-ai-do");
   if (existsSync(join(projectData, "config.json")) || existsSync(join(projectData, "traces.db"))) {
     const projectTokenPath = join(projectData, "token");

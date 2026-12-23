@@ -7,7 +7,15 @@ import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
 import { listConcreteHarnesses, listHarnesses } from "../harness/registry";
 import { resolveBunPath } from "../infra/fs";
-import { dataDir, packageRoot, readProjectConfig } from "../paths";
+import {
+  dataDir,
+  findProjectRoot,
+  hasProjectScope,
+  packageRoot,
+  projectId,
+  readProjectConfig,
+  resolveServerUrl,
+} from "../paths";
 import type { InstallContext, ProviderStatus } from "../providers/types";
 import { runVerificationPipeline } from "../verification/pipeline";
 import type {
@@ -83,6 +91,8 @@ interface HealthProbe {
   error?: string;
   authRequired?: boolean;
   sessions?: number;
+  scope?: string;
+  project?: string;
 }
 
 async function probeHealth(baseUrl: string, timeoutMs: number): Promise<HealthProbe> {
@@ -97,6 +107,8 @@ async function probeHealth(baseUrl: string, timeoutMs: number): Promise<HealthPr
       ok?: unknown;
       authRequired?: unknown;
       sessions?: unknown;
+      scope?: unknown;
+      project?: unknown;
     };
     if (body.ok !== true) {
       return { reachable: false, error: "GET /health did not report ok: true" };
@@ -105,6 +117,8 @@ async function probeHealth(baseUrl: string, timeoutMs: number): Promise<HealthPr
       reachable: true,
       authRequired: body.authRequired === true,
       sessions: typeof body.sessions === "number" ? body.sessions : undefined,
+      scope: typeof body.scope === "string" ? body.scope : undefined,
+      project: typeof body.project === "string" ? body.project : undefined,
     };
   } catch (error) {
     return { reachable: false, error: errorMessage(error) };
@@ -262,13 +276,27 @@ function checkLegacyProjectDb(projectDir: string, homeDir: string): LegacyDbNoti
   };
 }
 
+function projectServerCheck(health: HealthProbe, url: string, projectDir: string): DoctorCheck[] {
+  const root = findProjectRoot(projectDir);
+  const foreign =
+    (health.scope === "project" && health.project !== projectId(root)) ||
+    (health.scope === "user" && hasProjectScope(root));
+  if (!foreign) return [];
+  return [
+    {
+      id: "project-server",
+      status: "warn",
+      message: `The server at ${url} belongs to another project and will reject events from ${root}`,
+      guidance:
+        "Run `setup --scope project` in this project and start its own server with `serve` from the project root.",
+    },
+  ];
+}
+
 export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport> {
-  const url = (opts.url ?? process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317").replace(
-    /\/+$/,
-    "",
-  );
   const token = opts.token ?? process.env.WHAT_AI_DO_TOKEN ?? undefined;
   const projectDir = resolve(opts.projectDir ?? process.cwd());
+  const url = (opts.url ?? resolveServerUrl(projectDir)).replace(/\/+$/, "");
   const homeDir = opts.homeDir ?? homedir();
   const timeoutMs = opts.timeoutMs ?? 4000;
   const coreChecks: DoctorCheck[] = [];
@@ -281,6 +309,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
       message: `HTTP server reachable at ${url} (authRequired: ${Boolean(health.authRequired)})`,
       details: { authRequired: Boolean(health.authRequired), sessions: health.sessions },
     });
+    coreChecks.push(...projectServerCheck(health, url, projectDir));
 
     const httpProbe = await probeHttpMcp(url, token, timeoutMs);
     if (httpProbe.ok) {

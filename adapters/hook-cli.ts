@@ -6,6 +6,7 @@ import type { EventSource } from "../src/graph/types";
 import type { NormalizedHook, ProviderId } from "../src/providers/types";
 import { MAX_CAPTURE_BYTES, isBinaryContent, isSensitivePath } from "../src/capture/redaction";
 import { getHarness, isProviderId, resolveHarnessBySource } from "../src/harness/registry";
+import { resolveServerUrl } from "../src/paths";
 import {
   displayPath,
   extractEntries,
@@ -32,7 +33,8 @@ export interface HookPayload {
 }
 
 export interface HookOptions {
-  serverUrl: string;
+  serverUrl?: string;
+  projectDir?: string;
   authToken?: string;
   source: EventSource;
   provider?: ProviderId;
@@ -155,6 +157,7 @@ function buildSessionMeta(
   normalized: NormalizedHook,
   provider: ProviderId,
   payload: HookPayload,
+  root: string,
 ): {
   title: string;
   agentName: string;
@@ -173,9 +176,9 @@ function buildSessionMeta(
     const runId =
       (typeof payload.agent_id === "string" && payload.agent_id.trim()) || "subagent";
     return {
-      title: `Subagent · ${agentType} · ${basename(normalized.cwd)}`,
+      title: `Subagent · ${agentType} · ${basename(root)}`,
       agentName: `claude-${agentType}`,
-      workspaceRoot: normalized.cwd,
+      workspaceRoot: root,
       source: "claude-hook-child",
       parentSessionId: normalized.parentSessionId,
       agentType,
@@ -186,9 +189,9 @@ function buildSessionMeta(
 
   const label = agentLabelFor(provider);
   return {
-    title: `${label.titlePrefix} · ${basename(normalized.cwd)}`,
+    title: `${label.titlePrefix} · ${basename(root)}`,
     agentName: label.agentName,
-    workspaceRoot: normalized.cwd,
+    workspaceRoot: root,
     ...(normalized.model ? { model: normalized.model } : {}),
     ...(normalized.prompt ? { prompt: normalized.prompt } : {}),
   };
@@ -203,11 +206,12 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
   const isChild = Boolean(normalized.parentSessionId);
   const eventSource: EventSource =
     isChild && provider === "claude" ? "claude-hook-child" : options.source;
-  const sessionMeta = buildSessionMeta(normalized, provider, payload);
+  const root = options.projectDir ?? normalized.cwd;
+  const sessionMeta = buildSessionMeta(normalized, provider, payload, root);
   const snapshotDir = options.snapshotDir ?? join(tmpdir(), "what-ai-do-hook-snaps");
   const authOptions = {
-    serverUrl: options.serverUrl,
-    authToken: readAuthToken(options.authToken),
+    serverUrl: options.serverUrl ?? resolveServerUrl(root),
+    authToken: readAuthToken(options.authToken, root),
   };
 
   if (normalized.phase === "subagent_start") {
@@ -522,14 +526,11 @@ async function runCli(): Promise<void> {
   const { provider, source } = resolveCliProvider(args);
   let rawPayload: unknown;
   try {
-    const serverUrl = process.env.WHAT_AI_DO_URL ?? "http://127.0.0.1:4317";
-    const authToken = readAuthToken();
     const rawStdin = await new Response(Bun.stdin.stream()).text();
     if (rawStdin.trim()) {
       rawPayload = JSON.parse(rawStdin) as HookPayload;
       await handleHookPayload(rawPayload as HookPayload, {
-        serverUrl,
-        authToken,
+        projectDir: provider === "claude" ? process.env.CLAUDE_PROJECT_DIR : undefined,
         source,
         provider,
       });

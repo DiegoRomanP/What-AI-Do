@@ -116,7 +116,7 @@ describe("installForPlatform", () => {
       authToken: "tok-123",
     });
 
-    expect(result.actions).toHaveLength(1);
+    expect(result.actions).toHaveLength(2);
     expect(result.actions[0]).toMatchObject({ kind: "merge", path: settingsPath });
 
     const raw = readFileSync(settingsPath, "utf8");
@@ -127,7 +127,7 @@ describe("installForPlatform", () => {
         Array<{ matcher?: string; hooks: Array<{ type: string; command: string }> }>
       >;
     };
-    const expectedCommand = `WHAT_AI_DO_URL="${SERVER_URL}" WHAT_AI_DO_TOKEN="tok-123" bun "${HOOK_CLI_PATH}" --source claude-hook`;
+    const expectedCommand = `bun "${HOOK_CLI_PATH}" --source claude-hook`;
 
     for (const event of CLAUDE_HOOK_EVENTS) {
       const entries = parsed.hooks[event];

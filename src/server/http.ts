@@ -27,7 +27,7 @@ import type {
   ToolCallPayload,
   TraceEventInput,
 } from "../graph/types";
-import { packageRoot } from "../paths";
+import { acceptsWorkspace, dbScope, packageRoot, projectId } from "../paths";
 import type { TraceBus } from "../store/bus";
 import { ExternalChangeWatcher } from "../store/externalChanges";
 import type { TraceStore } from "../store/sqlite";
@@ -421,6 +421,13 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
   let boundUrl = options.publicUrl ?? `http://${host}:${port}`;
   const getViewerBaseUrl = () => options.publicUrl ?? boundUrl;
+  const scope = dbScope(store.path);
+  const foreignWorkspace = (sessionId: string | undefined, workspaceRoot: string | undefined) => {
+    const stored = sessionId ? store.getSession(sessionId)?.workspaceRoot : undefined;
+    return acceptsWorkspace(scope, stored ?? workspaceRoot)
+      ? null
+      : Response.json({ error: "Workspace belongs to another project" }, { status: 409 });
+  };
   const externalWatcher = new ExternalChangeWatcher({
     getVersion: () => store.getDataVersion(),
     onChange: () => {
@@ -630,6 +637,8 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           ok: true,
           authRequired: Boolean(authToken),
           sessions: store.listSessions(100).length,
+          scope: scope.kind,
+          ...(scope.kind === "project" ? { project: projectId(scope.root) } : {}),
         });
       }
 
@@ -713,6 +722,8 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           agentType?: string;
           originToolCallId?: string;
         };
+        const rejected = foreignWorkspace(body.id, body.workspaceRoot);
+        if (rejected) return rejected;
         const session = store.createSession({
           id: body.id,
           title: redactSecrets(body.title ?? "Agent Session"),
@@ -775,6 +786,9 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
         if (!body.event || !body.event.type) {
           return Response.json({ error: "Missing event.type" }, { status: 400 });
         }
+
+        const rejected = foreignWorkspace(body.sessionId, body.session?.workspaceRoot);
+        if (rejected) return rejected;
 
         let sessionId = body.sessionId;
         if (!sessionId || !store.getSession(sessionId)) {

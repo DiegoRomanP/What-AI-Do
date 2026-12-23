@@ -112,11 +112,11 @@ const SESSION_EXTRA_COLUMNS: Array<[string, string]> = [
 export class TraceStore {
   private db: Database;
 
-  constructor(dbPath: string) {
-    if (dbPath !== ":memory:") {
-      mkdirSync(dirname(dbPath), { recursive: true });
+  constructor(readonly path: string) {
+    if (path !== ":memory:") {
+      mkdirSync(dirname(path), { recursive: true });
     }
-    this.db = new Database(dbPath, { create: true });
+    this.db = new Database(path, { create: true });
     this.db.run("PRAGMA journal_mode = WAL;");
     this.db.run("PRAGMA foreign_keys = ON;");
     this.migrate();
