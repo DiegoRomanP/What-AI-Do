@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { compileActivity } from "../src/graph/activity";
-import type { ActivityAction, SessionTree, TraceEvent } from "../src/graph/types";
+import type { ActivityAction, CompiledGraph, SessionTree, TraceEvent } from "../src/graph/types";
 import { branchFilter, formatDuration, groupRows, matchesFilter, statusLabel } from "../web/src/activity";
+import { visibleGraph } from "../web/src/canvas";
 import { harnessName, harnessLogoUrl } from "../web/src/harnessLogo";
 
 function action(number: string, extra: Partial<ActivityAction> = {}): ActivityAction {
@@ -120,5 +121,56 @@ describe("activity paths", () => {
       children: [],
     };
     expect(compileActivity(tree).groups[0].actions[0].path).toBe("src/a.ts");
+  });
+});
+
+describe("graph visibility", () => {
+  const node = (id: string, y: number, branchId?: string) => ({ id, x: 0, y, width: 100, height: 80, branchId });
+  const branch = (id: string, anchorNodeId: string, y: number, height: number, nodeIds: string[]) => ({
+    id,
+    anchorNodeId,
+    x: 0,
+    y,
+    width: 1000,
+    height,
+    nodeIds,
+  });
+  const graph = {
+    nodes: [node("r", 0), node("a1", 140, "a"), node("n1", 460, "n"), node("b1", 690, "b")],
+    phases: [],
+    branches: [
+      branch("a", "r", 100, 300, ["a1"]),
+      branch("n", "a1", 424, 200, ["n1"]),
+      branch("b", "r", 648, 300, ["b1"]),
+    ],
+  } as unknown as CompiledGraph;
+
+  test("folded subagents hide their nodes and close the gaps they leave", () => {
+    const view = visibleGraph(graph, new Set(["a", "n", "b"]));
+    expect(view.nodes.map((n) => n.id)).toEqual(["r"]);
+    expect(view.branches.map((b) => [b.id, b.y, b.height])).toEqual([
+      ["a", 100, 52],
+      ["b", 176, 52],
+    ]);
+    expect(view.branches.map((b) => b.width)).toEqual([420, 420]);
+    expect([view.width, view.height]).toEqual([420, 228]);
+  });
+
+  test("an unfolded subagent keeps its folded child right below it", () => {
+    const view = visibleGraph(graph, new Set(["n", "b"]));
+    expect(view.nodes.map((n) => n.id)).toEqual(["r", "a1"]);
+    expect(view.branches.map((b) => [b.id, b.y])).toEqual([
+      ["a", 100],
+      ["n", 424],
+      ["b", 500],
+    ]);
+  });
+
+  test("visible nodes move up with the folded subagents above them", () => {
+    const view = visibleGraph(graph, new Set(["a", "n"]));
+    expect(view.nodes.map((n) => [n.id, n.y])).toEqual([
+      ["r", 0],
+      ["b1", 218],
+    ]);
   });
 });

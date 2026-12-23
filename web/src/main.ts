@@ -128,7 +128,7 @@ function stepSelection(delta: number): void {
     if (action) select({ ...action });
     return;
   }
-  const nodes = currentGraph?.nodes ?? [];
+  const nodes = canvas.visibleNodes();
   if (nodes.length === 0 || !activeSessionId) return;
   const idx = nodes.findIndex((n) => n.id === nodeForKey(selectedKey)?.id);
   const nextIdx = idx === -1 ? 0 : (idx + delta + nodes.length) % nodes.length;

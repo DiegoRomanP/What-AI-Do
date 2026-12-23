@@ -12,6 +12,39 @@ import { CATEGORY_LABEL } from "./activity";
 import { harnessLogoUrl, harnessName } from "./harnessLogo";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const COLLAPSED_BRANCH_HEIGHT = 52;
+const COLLAPSED_BRANCH_WIDTH = 420;
+
+export function visibleGraph(graph: CompiledGraph, collapsed: ReadonlySet<string>) {
+  const hiddenNodeIds = new Set<string>();
+  const shifts = new Map<string, number>();
+  const branches: GraphBranch[] = [];
+  let removed = 0;
+  graph.branches.forEach((branch, index) => {
+    const hidden = hiddenNodeIds.has(branch.anchorNodeId);
+    if (hidden || collapsed.has(branch.id)) for (const id of branch.nodeIds) hiddenNodeIds.add(id);
+    if (hidden) {
+      removed += (graph.branches[index + 1]?.y ?? branch.y + branch.height) - branch.y;
+      return;
+    }
+    const folded = collapsed.has(branch.id);
+    const height = folded ? COLLAPSED_BRANCH_HEIGHT : Math.max(COLLAPSED_BRANCH_HEIGHT, branch.height);
+    const width = folded ? Math.min(COLLAPSED_BRANCH_WIDTH, branch.width) : branch.width;
+    shifts.set(branch.id, removed);
+    branches.push({ ...branch, y: branch.y - removed, width, height });
+    removed += branch.height - height;
+  });
+  const nodes = graph.nodes
+    .filter((node) => !hiddenNodeIds.has(node.id))
+    .map((node) => ({ ...node, y: node.y - (shifts.get(node.branchId ?? "") ?? 0) }));
+  const boxes = [...nodes, ...graph.phases, ...branches];
+  return {
+    nodes,
+    branches,
+    width: Math.max(0, ...boxes.map((box) => box.x + box.width)),
+    height: Math.max(0, ...boxes.map((box) => box.y + box.height)),
+  };
+}
 
 const NODE_COLORS: Record<EventType, { stroke: string; fill: string; accent: string }> = {
   session_start: { stroke: "#475569", fill: "#e2e8f0", accent: "#334155" },
@@ -327,8 +360,9 @@ export class GraphCanvas {
     const pad = 48;
     const availW = Math.max(200, rect.width - pad * 2);
     const availH = Math.max(200, rect.height - pad * 2);
-    const bw = Math.max(400, this.graph.bounds.width);
-    const bh = Math.max(300, this.graph.bounds.height);
+    const visible = visibleGraph(this.graph, this.collapsedBranches);
+    const bw = Math.max(400, visible.width);
+    const bh = Math.max(300, visible.height);
     this.scale = Math.max(0.35, Math.min(1.15, Math.min(availW / bw, availH / bh)));
     this.tx = Math.round((rect.width - bw * this.scale) / 2);
     this.ty = Math.round((rect.height - bh * this.scale) / 2);
@@ -371,7 +405,12 @@ export class GraphCanvas {
       }
     }
     this.render();
-    return matched;
+    const targets = new Set(matched.map((node) => node.id));
+    return this.visibleNodes().filter((node) => targets.has(node.id));
+  }
+
+  visibleNodes(): GraphNode[] {
+    return this.graph ? visibleGraph(this.graph, this.collapsedBranches).nodes : [];
   }
 
   private expandBranch(branchId: string | undefined): void {
@@ -471,31 +510,16 @@ export class GraphCanvas {
     if (!this.graph || (this.graph.nodes.length === 0 && this.graph.branches.length === 0)) return;
 
     const rc = rough.svg(this.svg);
-    const nodeById = new Map<string, GraphNode>();
-    for (const node of this.graph.nodes) {
-      nodeById.set(node.id, node);
-    }
-
-    const collapsedBranchIds = new Set<string>();
-    for (const branch of this.graph.branches) {
-      if (this.collapsedBranches.has(branch.id)) collapsedBranchIds.add(branch.id);
-    }
-    const hiddenNodeIds = new Set<string>();
-    const hiddenBranchIds = new Set<string>();
-    for (const branch of this.graph.branches) {
-      if (hiddenNodeIds.has(branch.anchorNodeId)) hiddenBranchIds.add(branch.id);
-      if (!hiddenBranchIds.has(branch.id) && !collapsedBranchIds.has(branch.id)) continue;
-      for (const nodeId of branch.nodeIds) hiddenNodeIds.add(nodeId);
-    }
+    const visible = visibleGraph(this.graph, this.collapsedBranches);
+    const nodeById = new Map(visible.nodes.map((node) => [node.id, node]));
+    const allNodes = new Map(this.graph.nodes.map((node) => [node.id, node]));
 
     // 1. Render collapsible subagent branch frames behind phases, edges, and nodes
-    for (const branch of this.graph.branches) {
-      if (hiddenBranchIds.has(branch.id)) continue;
-      const collapsed = collapsedBranchIds.has(branch.id);
+    for (const branch of visible.branches) {
+      const collapsed = this.collapsedBranches.has(branch.id);
       const palette = BRANCH_COLORS[branch.status] ?? BRANCH_COLORS.ok;
-      const frameHeight = collapsed ? 52 : Math.max(52, branch.height);
       const branchNodes = branch.nodeIds
-        .map((id) => nodeById.get(id))
+        .map((id) => allNodes.get(id))
         .filter((n): n is GraphNode => Boolean(n));
       const dimmed =
         branchNodes.length > 0
@@ -512,7 +536,7 @@ export class GraphCanvas {
       });
 
       frameGroup.appendChild(
-        rc.path(roundedRectPath(branch.x, branch.y, branch.width, frameHeight, 16), {
+        rc.path(roundedRectPath(branch.x, branch.y, branch.width, branch.height, 16), {
           stroke: palette.stroke,
           fill: palette.fill,
           fillStyle: "solid",
@@ -626,7 +650,6 @@ export class GraphCanvas {
       const from = nodeById.get(edge.from);
       const to = nodeById.get(edge.to);
       if (!from || !to) continue;
-      if (hiddenNodeIds.has(from.id) || hiddenNodeIds.has(to.id)) continue;
 
       const hasHighlights = this.highlightedNodeIds.size > 0;
       const highlightDimmed =
@@ -659,9 +682,7 @@ export class GraphCanvas {
     }
 
     // 4. Render interactive hand-drawn nodes, omitting nodes inside collapsed branches
-    for (const node of this.graph.nodes) {
-      if (hiddenNodeIds.has(node.id)) continue;
-
+    for (const node of visible.nodes) {
       const isSelected = node.id === this.selectedNodeId;
       const isHighlighted = this.highlightedNodeIds.has(node.id);
       const highlightDimmed =
