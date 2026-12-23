@@ -1183,7 +1183,7 @@ function artifactPathFor(
   } else if (platform === "claude") {
     target = join(root, ".claude", "hooks", `${slug}.ts`);
   } else if (platform === "opencode") {
-    target = join(root, ".opencode", "plugin", `${slug}.ts`);
+    target = join(root, ".opencode", "plugins", `${slug}.ts`);
   } else if (platform === "codex") {
     target = join(root, ".codex", "hooks", `${slug}.ts`);
   } else {

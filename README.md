@@ -8,7 +8,7 @@ Works with **Claude Code**, **Codex CLI**, **Antigravity**, **Pi**, **OpenCode**
 
 - **Visualize every session:** thoughts, explored folders, file reads, git-style red/green diffs, tool calls, shell commands (with error status and duration), and linked subagent branches—exportable as real `.excalidraw` files.
 - **Capture passively across agents:** native hooks, extensions, and plugins record traces without blocking your agent or injecting context—even when the viewer server is stopped.
-- **Keep projects isolated:** traces and proposals live in a central SQLite database (`~/.what-ai-do/traces.db`), always filtered by `workspaceRoot` so projects never mix.
+- **Project-scoped or central storage:** Initialize a repo with `setup --scope project` to keep `.what-ai-do/config.json` and `.what-ai-do/traces.db` completely isolated inside the project (zero writes to `~/`). Without project scope, traces default to `~/.what-ai-do/traces.db`, always filtered by `workspaceRoot`.
 - **Improve the project, not just habits:** neutral MCP tools deliver a redacted, <= 10 KB evidence brief to your agent, which inspects your code and submits a proposal for **human approval** before anything changes.
 
 ## Quick Start
@@ -47,9 +47,9 @@ mcp-what-ai-do setup --provider <claude|codex|antigravity|pi|opencode|all> --sco
 | --- | --- | --- | --- | --- |
 | **Claude Code** | `.mcp.json` / `~/.claude.json` | `settings.json` hooks (`PostToolUseFailure`, `UserPromptSubmit`, `duration_ms`) | `.claude/skills` | Duplicate hooks across `settings.json` and `settings.local.json` are flagged by `doctor` |
 | **Codex CLI** | `.codex/config.toml` | `hooks.json` + multi-file `apply_patch` parser | `.agents/skills` | Approve hooks in Codex via `/hooks` |
-| **Antigravity** | `mcp_config.json` (`~/.gemini/config` or `.agents`) | `hooks.json` (camelCase payload, `{}` response) | `.agents/skills` | Trust the project folder on first run |
-| **Pi** | `.pi/mcp.json` / `~/.pi/agent/mcp.json` | `adapters/pi-bridge.ts` extension | `.agents/skills` | Foreground subagents are summarized rather than linked as child traces |
-| **OpenCode** | `opencode.json(c)` | `plugins/` dual V2 `setup()` / V1 `server()` export | `.agents/skills` | Unparseable JSONC is left untouched and prints a manual snippet |
+| **Antigravity** | `.agents/plugins/what-ai-do/{plugin.json,mcp_config.json}` (project) / `~/.gemini/config/mcp_config.json` (user) | Native `hooks.json` keyed under `"what-ai-do"` (`PreToolUse`/`PostToolUse` + flat `Stop`) | `.agents/skills` | Trust the project folder on first run |
+| **Pi** | `.pi/mcp.json` / `~/.pi/agent/mcp.json` | `.pi/extensions/mcp-what-ai-do.ts` (project) / `~/.pi/agent/extensions/` (user) | `.agents/skills` | Foreground subagents are summarized rather than linked as child traces |
+| **OpenCode** | `opencode.json(c)` | `.opencode/plugins/` dual V2 `setup()` / V1 `server()` export | `.agents/skills` | Unparseable JSONC is left untouched and prints a manual snippet |
 | **Generic MCP** | Printed JSON snippet | `log_*` MCP tools | — | No native lifecycle hooks |
 
 ## The Improvement Loop
@@ -88,8 +88,8 @@ Capture traces ──► prepare_improvement (read-only, <= 10 KB brief)
 
 ## Local Data & Security
 
-- **Central storage:** All traces and proposals live in `~/.what-ai-do/traces.db` (directory permissions `0700`). Override with `WHAT_AI_DO_HOME` or `--db <path>`.
-- **Legacy databases:** Existing per-project `.what-ai-do/traces.db` files are neither migrated nor deleted. Open them explicitly with `--db <path>`. `doctor` flags any legacy databases it finds.
+- **Project-first storage:** When `<projectRoot>/.what-ai-do/config.json` (or `.what-ai-do/traces.db`) exists, CLI commands (`serve`, `--stdio`, `proposals`, `doctor`, `wad analyze`) automatically use `<projectRoot>/.what-ai-do/traces.db`. Otherwise they fall back to `~/.what-ai-do/traces.db` (directory permissions `0700`). Override anytime with `WHAT_AI_DO_HOME` or `--db <path>`.
+- **Legacy databases:** Existing per-project `.what-ai-do/traces.db` files without a `config.json` (`scope: "project"`) are flagged by `doctor` as legacy and never migrated or deleted automatically.
 - **Strictly passive & zero workspace edits:** None of the **19 MCP tools** modifies files in your project or injects context into your agent. `list_sessions`, `get_session_events`, `get_session_graph`, `analyze_session_process`, `prepare_improvement`, and `list_proposals` are read-only.
 - **Secret redaction:** Sensitive paths (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*secret*`, `*credentials*`), binary files, and files > 512 KB are skipped. Secret tokens (`sk-...`, `ghp_...`, `AKIA...`, `Bearer ...`, private keys) are replaced with `[REDACTED]`.
 - **Untrusted-data boundary:** Trace excerpts inside `prepare_improvement` briefs are bounded, redacted, and explicitly marked as untrusted data rather than instructions.

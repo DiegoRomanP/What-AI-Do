@@ -16,6 +16,8 @@ import { codexInstall, codexInspect } from "./providers/codex/install";
 import { antigravityInstall, antigravityInspect } from "./providers/antigravity/install";
 import { piInstall, piInspect } from "./providers/pi/install";
 import { opencodeInstall, opencodeInspect } from "./providers/opencode/install";
+import { detectHarness } from "./harness/detect";
+import { writeProjectConfig } from "./paths";
 
 export type Platform = "pi" | "claude" | "opencode";
 export type McpTransport = "stdio" | "http";
@@ -268,11 +270,15 @@ function piMcpCacheWarning(homeDir: string): string | undefined {
 }
 
 function installPi(opts: InstallOptions, ctx: ResolvedInstallContext): InstallResult {
-  const shimPath = join(ctx.homeDir, ".pi", "agent", "extensions", "mcp-what-ai-do.ts");
+  const shimPath = opts.project
+    ? join(ctx.projectDir, ".pi", "extensions", "mcp-what-ai-do.ts")
+    : join(ctx.homeDir, ".pi", "agent", "extensions", "mcp-what-ai-do.ts");
   const action = writeOrPlanFile(
     shimPath,
     shimContent(PI_BRIDGE_PATH),
-    "Write Pi ambient extension shim re-exporting adapters/pi-bridge.ts",
+    opts.project
+      ? "Write Pi project extension shim re-exporting adapters/pi-bridge.ts"
+      : "Write Pi ambient extension shim re-exporting adapters/pi-bridge.ts",
     ctx.dryRun,
   );
   const actions: InstallAction[] = [action];
@@ -441,8 +447,8 @@ function installClaude(opts: InstallOptions, ctx: ResolvedInstallContext): Insta
 }
 
 function installOpencode(opts: InstallOptions, ctx: ResolvedInstallContext): InstallResult {
-  const configDir = opts.configDir ?? join(ctx.homeDir, ".config", "opencode");
-  const shimPath = join(configDir, "plugin", "mcp-what-ai-do.ts");
+  const configDir = opts.configDir ?? (opts.project ? join(ctx.projectDir, ".opencode") : join(ctx.homeDir, ".config", "opencode"));
+  const shimPath = join(configDir, "plugins", "mcp-what-ai-do.ts");
   const action = writeOrPlanFile(
     shimPath,
     shimContent(OPENCODE_PLUGIN_PATH),
@@ -871,72 +877,96 @@ export function installShimFile(
   };
 }
 
+const BUNDLED_SKILLS = ["wad-improve", "wad-review"] as const;
+
 export function installSkillDir(
   ctx: InstallContext,
   provider: ProviderId,
   skillsDir: string,
 ): ProviderInstallAction {
-  const srcSkill = join(ctx.packageRoot, "skills", "wad-improve", "SKILL.md");
-  const targetDir = join(skillsDir, "wad-improve");
-  const targetFile = join(targetDir, "SKILL.md");
+  const primaryTarget = join(skillsDir, "wad-improve", "SKILL.md");
 
   if (ctx.remove) {
-    if (!existsSync(targetDir)) {
+    let removedAny = false;
+    for (const skillName of BUNDLED_SKILLS) {
+      const targetDir = join(skillsDir, skillName);
+      if (!existsSync(targetDir)) continue;
+      removedAny = true;
+      if (!ctx.dryRun) {
+        rmSync(targetDir, { recursive: true, force: true });
+      }
+    }
+    if (!removedAny) {
       return {
         provider,
-        target: targetFile,
+        target: primaryTarget,
         kind: "skill",
         operation: "skip",
-        summary: `Skill not present at ${targetFile}`,
+        summary: `Skills not present under ${skillsDir}`,
       };
     }
-    if (!ctx.dryRun) {
-      rmSync(targetDir, { recursive: true, force: true });
-    }
     return {
       provider,
-      target: targetFile,
+      target: primaryTarget,
       kind: "skill",
       operation: "remove",
-      summary: `Removed skill at ${targetDir}`,
+      summary: `Removed WAD skills from ${skillsDir}`,
     };
   }
 
-  if (!existsSync(srcSkill)) {
-    return {
-      provider,
-      target: targetFile,
-      kind: "skill",
-      operation: "skip",
-      summary: `Source skill not found at ${srcSkill}`,
-    };
-  }
+  let installedAny = false;
+  let updatedAny = false;
+  let createdAny = false;
+  const installedNames: string[] = [];
 
-  const content = readFileSync(srcSkill, "utf8");
-  const existed = existsSync(targetFile);
-  if (existed) {
-    try {
-      if (readFileSync(targetFile, "utf8") === content) {
-        return {
-          provider,
-          target: targetFile,
-          kind: "skill",
-          operation: "skip",
-          summary: `Skill already up to date at ${targetFile}`,
-        };
+  for (const skillName of BUNDLED_SKILLS) {
+    const srcSkill = join(ctx.packageRoot, "skills", skillName, "SKILL.md");
+    if (!existsSync(srcSkill)) continue;
+    installedAny = true;
+    installedNames.push(skillName);
+    const targetFile = join(skillsDir, skillName, "SKILL.md");
+    const content = readFileSync(srcSkill, "utf8");
+    const existed = existsSync(targetFile);
+    if (existed) {
+      try {
+        if (readFileSync(targetFile, "utf8") === content) continue;
+      } catch {
       }
-    } catch {
+      updatedAny = true;
+    } else {
+      createdAny = true;
+    }
+    if (!ctx.dryRun) {
+      atomicWriteFile(targetFile, content, existed);
     }
   }
-  if (!ctx.dryRun) {
-    atomicWriteFile(targetFile, content, existed);
+
+  if (!installedAny) {
+    return {
+      provider,
+      target: primaryTarget,
+      kind: "skill",
+      operation: "skip",
+      summary: `Source skills not found under ${join(ctx.packageRoot, "skills")}`,
+    };
   }
+
+  if (!createdAny && !updatedAny) {
+    return {
+      provider,
+      target: primaryTarget,
+      kind: "skill",
+      operation: "skip",
+      summary: `Skills (${installedNames.join(", ")}) already up to date under ${skillsDir}`,
+    };
+  }
+
   return {
     provider,
-    target: targetFile,
+    target: primaryTarget,
     kind: "skill",
-    operation: existed ? "update" : "create",
-    summary: `Install wad-improve skill to ${targetFile}`,
+    operation: createdAny ? "create" : "update",
+    summary: `Install skills (${installedNames.join(", ")}) to ${skillsDir}`,
   };
 }
 
@@ -1112,8 +1142,14 @@ export function inspectProvider(id: ProviderId, ctx: InstallContext): ProviderSt
 }
 
 export function detectInstalledProviders(ctx: InstallContext): ProviderId[] {
-  const ids: ProviderId[] = ["claude", "codex", "antigravity", "pi", "opencode"];
-  return ids.filter((id) => PROVIDER_INSPECTORS[id](ctx).detected);
+  const detection = detectHarness({ cwd: ctx.projectDir, homeDir: ctx.homeDir });
+  if (ctx.scope === "project") {
+    if (detection.scope === "env" && detection.harness !== "generic") {
+      return [detection.harness];
+    }
+    return detection.detectedProjectHarnesses;
+  }
+  return detection.detectedUserHarnesses;
 }
 
 export function setupProviders(opts: SetupOptions = {}): SetupResult {
@@ -1163,6 +1199,13 @@ export function setupProviders(opts: SetupOptions = {}): SetupResult {
     }
     statuses.push(PROVIDER_INSPECTORS[target](ctx));
     actions.push(...PROVIDER_INSTALLERS[target](ctx));
+  }
+
+  if (ctx.scope === "project" && !ctx.dryRun && !ctx.remove && targets.length > 0) {
+    const primary = targets[0];
+    writeProjectConfig(ctx.projectDir, {
+      harness: primary === "generic" ? undefined : primary,
+    });
   }
 
   return {

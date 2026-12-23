@@ -36,11 +36,14 @@ function hasFlag(args: string[], name: string): boolean {
   return args.includes(name);
 }
 
-function resolveDbPath(args: string[], opts?: { create?: boolean }): string {
+function resolveDbPath(args: string[], opts?: { create?: boolean; projectDir?: string }): string {
   return (
     getFlag(args, "--db") ??
     process.env.WHAT_AI_DO_DB ??
-    defaultDbPath(opts)
+    defaultDbPath({
+      create: opts?.create,
+      projectDir: opts?.projectDir ?? getFlag(args, "--project") ?? process.cwd(),
+    })
   );
 }
 
@@ -308,6 +311,7 @@ async function main() {
     for (const platform of platforms) {
       const result = installForPlatform(platform, {
         homeDir,
+        projectDir: getFlag(args, "--project"),
         serverUrl: url,
         authToken,
         dryRun,
@@ -423,9 +427,9 @@ async function main() {
       if (explicitDb) {
         analyzeDbPath = explicitDb;
       } else {
-        const homeDb = defaultDbPath({ create: false });
         const projectDb = join(resolve(projectDir), ".what-ai-do", "traces.db");
-        analyzeDbPath = existsSync(homeDb) ? homeDb : existsSync(projectDb) ? projectDb : homeDb;
+        const homeDb = defaultDbPath({ create: false, projectDir });
+        analyzeDbPath = existsSync(projectDb) ? projectDb : homeDb;
       }
       if (!existsSync(analyzeDbPath)) {
         console.error(`Trace database not found: ${analyzeDbPath}`);

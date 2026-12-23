@@ -811,7 +811,7 @@ describe("wad analyzer proposals", () => {
 
     const opencode = run("opencode");
     expect(opencode.proposals.some((item) => item.suggestedArtifactPath.startsWith(".opencode/agents/"))).toBe(true);
-    expect(opencode.proposals.some((item) => item.suggestedArtifactPath.startsWith(".opencode/plugin/"))).toBe(true);
+    expect(opencode.proposals.some((item) => item.suggestedArtifactPath.startsWith(".opencode/plugins/"))).toBe(true);
 
     const codex = run("codex");
     const codexAgent = codex.proposals.find((item) => item.suggestedArtifactPath.startsWith(".codex/agents/"));

@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { Database } from "bun:sqlite";
-import { packageRoot } from "../paths";
+import { dataDir, packageRoot, readProjectConfig } from "../paths";
 import { inspectProvider, resolveBunPath } from "../install";
 import type { InstallContext, ProviderId, ProviderStatus } from "../providers/types";
 
@@ -472,10 +472,8 @@ function loadLastEventTimestamps(dbPath: string): Map<string, number> {
   return result;
 }
 
-function resolveCentralDbPath(homeDir: string): string {
-  const configured = process.env.WHAT_AI_DO_HOME?.trim();
-  const dir = configured ? resolve(configured) : join(homeDir, ".what-ai-do");
-  return join(dir, "traces.db");
+function resolveEffectiveDbPath(projectDir: string, homeDir: string): string {
+  return join(dataDir({ projectDir, homeDir, create: false }), "traces.db");
 }
 
 export function inspectAllProviders(opts: {
@@ -492,7 +490,7 @@ export function inspectAllProviders(opts: {
     bunPath: resolveBunPath(),
     dryRun: true,
   };
-  const dbPath = opts.dbPath ?? resolveCentralDbPath(opts.homeDir);
+  const dbPath = opts.dbPath ?? resolveEffectiveDbPath(opts.projectDir, opts.homeDir);
   const lastBySource = loadLastEventTimestamps(dbPath);
   const ids: ProviderId[] = ["claude", "codex", "antigravity", "pi", "opencode"];
   return ids.map((id) => {
@@ -512,12 +510,13 @@ export function inspectAllProviders(opts: {
 }
 
 function checkLegacyProjectDb(projectDir: string, homeDir: string): LegacyDbNotice | undefined {
+  if (readProjectConfig(projectDir)?.scope === "project") return undefined;
   const legacyPath = join(resolve(projectDir), ".what-ai-do", "traces.db");
   if (!existsSync(legacyPath)) return undefined;
   return {
     path: legacyPath,
     exists: true,
-    message: `Legacy per-project database found at ${legacyPath}. Open it with \`--db ${legacyPath}\` (central DB is ${resolveCentralDbPath(homeDir)}).`,
+    message: `Legacy per-project database found at ${legacyPath}. Open it with \`--db ${legacyPath}\` (central DB is ${join(homeDir, ".what-ai-do", "traces.db")}).`,
   };
 }
 
@@ -580,10 +579,7 @@ export async function runDoctor(opts: DoctorOptions = {}): Promise<DoctorReport>
   }
 
   if (health.reachable && health.authRequired) {
-    const centralTokenPath = join(
-      process.env.WHAT_AI_DO_HOME?.trim() ? resolve(process.env.WHAT_AI_DO_HOME.trim()) : join(homeDir, ".what-ai-do"),
-      "token",
-    );
+    const centralTokenPath = join(dataDir({ projectDir, homeDir, create: false }), "token");
     const hasHookToken = Boolean(token || existsSync(centralTokenPath));
     checks.push(
       hasHookToken
