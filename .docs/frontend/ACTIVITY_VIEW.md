@@ -17,6 +17,7 @@ Intent is never invented. MCP calls read as `Usó <server>: <tool>`. An Antigrav
 ## Timeline (`web/src/activity.ts`)
 
 - Actions are grouped by user request (`Petición: «…»`). Each row has number, sentence, result, and duration.
+- Actions recorded before the first request form a group with no heading. `session.prompt` heads the first group only if `session_start` already carried it, or if the session has no request events.
 - Three or more consecutive successful exploration actions collapse into one row (`2–6 Exploró 5 archivos de src/`) and keep their numbers.
 - A subagent row expands into its **Encargo**, nested actions (`8.1`, `8.2.1`), and **Resultado**. Actions whose time ranges overlap show `en paralelo con 8`.
 - Filters: Todo, Explorar, Editar, Ejecutar, Verificar, Delegar. They apply to both tabs.
