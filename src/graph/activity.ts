@@ -9,6 +9,7 @@ import type {
   ActivitySubagent,
   ActivityTree,
   FileReadPayload,
+  SessionStartPayload,
   SessionStatus,
   SessionTree,
   SubagentPayload,
@@ -187,6 +188,16 @@ function markParallel(spans: Span[]): void {
   }
 }
 
+function openingPrompt({ session, events }: SessionTree): string | undefined {
+  const bornWithIt = events.some(
+    (event) => event.type === "session_start" && (event.payload as SessionStartPayload).prompt,
+  );
+  const hasRequests = events.some(
+    (event) => event.type === "thought" && (event.payload as ThoughtPayload).kind === "prompt",
+  );
+  return bornWithIt || !hasRequests ? redacted(session.prompt) : undefined;
+}
+
 function compileGroups(tree: SessionTree, prefix: string): ActivityGroup[] {
   const groups: ActivityGroup[] = [];
   const spans: Span[] = [];
@@ -208,7 +219,7 @@ function compileGroups(tree: SessionTree, prefix: string): ActivityGroup[] {
     }
 
     if (!groups.length) {
-      const prompt = redacted(tree.session.prompt);
+      const prompt = openingPrompt(tree);
       headedBySession = Boolean(prompt);
       groups.push({ ...(prompt ? { prompt } : {}), actions: [] });
     }

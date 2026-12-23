@@ -654,6 +654,16 @@ describe("antigravity subagents end to end", () => {
     });
   });
 
+  test("an internal Claude subagent stop with no agent type records nothing", async () => {
+    await withCapture(async ({ dir, store, claude }) => {
+      const stop = { hook_event_name: "SubagentStop", session_id: "int", cwd: dir, last_assistant_message: "Resumen" };
+      await claude({ ...stop, agent_id: "compact", agent_type: "" });
+      await claude({ ...stop, agent_id: "suggest" });
+
+      expect(store.listSessions()).toEqual([]);
+    });
+  });
+
   test("a Claude task notification is not recorded as a user request", async () => {
     await withCapture(async ({ dir, store, claude }) => {
       const prompt = (text: string) => ({

@@ -124,7 +124,7 @@ describe("compileActivity", () => {
 
   test("groups actions by user request and keeps numbering across groups", () => {
     const tree = leaf(session("root", { prompt: "primera petición" }), [
-      ev("root", 1, "session_start", { title: "t", agentName: "a" }),
+      ev("root", 1, "session_start", { title: "t", agentName: "a", prompt: "primera petición" }),
       ev("root", 2, "file_read", { path: "a.ts" }),
       ev("root", 3, "thought", { summary: "primera petición", detail: "primera petición", kind: "prompt" }),
       ev("root", 4, "thought", { summary: "Hay un fallo", detail: "…", kind: "thinking" }),
@@ -174,15 +174,36 @@ describe("compileActivity", () => {
     expect(groups[0].actions[0].status).toBe("running");
   });
 
-  test("does not repeat the group when the session prompt is captured after the first actions", () => {
+  test("does not repeat the group when the request that started the session is recorded after the first actions", () => {
     const prompt = "p".repeat(5000);
     const tree = leaf(session("root", { prompt }), [
+      ev("root", 0, "session_start", { title: "t", agentName: "a", prompt }),
       ev("root", 1, "file_read", { path: "a.ts" }),
       ev("root", 2, "thought", { summary: "p", detail: `${prompt.slice(0, 3999)}…`, kind: "prompt" }),
       ev("root", 3, "file_read", { path: "b.ts" }),
     ]);
     const { groups } = compileActivity(tree);
     expect(groups.map((g) => g.actions.length)).toEqual([2]);
+  });
+
+  test("leaves earlier actions unheaded when the session prompt is a later request", () => {
+    const tree = leaf(session("root", { prompt: "luego" }), [
+      ev("root", 1, "session_start", { title: "t", agentName: "a" }),
+      ev("root", 2, "file_read", { path: "a.ts" }),
+      ev("root", 3, "thought", { summary: "luego", detail: "luego", kind: "prompt" }),
+      ev("root", 4, "file_read", { path: "b.ts" }),
+    ]);
+    const { groups } = compileActivity(tree);
+    expect(groups.map((g) => g.prompt)).toEqual([undefined, "luego"]);
+    expect(groups.map((g) => g.actions.map((a) => a.number))).toEqual([["1"], ["2"]]);
+  });
+
+  test("heads the actions with the session prompt when no request events exist", () => {
+    const tree = leaf(session("root", { prompt: "mira el repo" }), [
+      ev("root", 1, "session_start", { title: "t", agentName: "a" }),
+      ev("root", 2, "file_read", { path: "a.ts" }),
+    ]);
+    expect(compileActivity(tree).groups.map((g) => g.prompt)).toEqual(["mira el repo"]);
   });
 
   test("names an anonymous subagent without quoting a placeholder", () => {
