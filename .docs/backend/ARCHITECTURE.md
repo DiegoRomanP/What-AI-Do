@@ -60,8 +60,10 @@ additive migration, so rows from older databases count as finished. Rules in `sr
 
 - A start event is stored as `running`. `/api/ingest` skips starts without a `toolCallId`,
   because they could not be paired with their result.
-- The result updates the running row with the same session and `toolCallId`. It keeps `id`,
-  `seq`, and `timestamp`, and replaces type, payload, and duration.
+- The result updates the running or interrupted row with the same session and `toolCallId`. It
+  keeps `id`, `seq`, and `timestamp`, and replaces type, payload, and duration.
+- A result for an interrupted row does not reactivate its session: Claude can deliver
+  `PostToolUse` after `SubagentStop`.
 - A start that arrives after its result is discarded.
 - `event_count` increases on insert. Edited files, additions, and deletions count only on finish.
 - If the watcher already recorded the same content within 2 seconds, the running row is
