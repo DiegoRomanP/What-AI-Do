@@ -102,9 +102,9 @@ Capture traces ──► prepare_improvement (read-only, <= 10 KB brief)
 | `mcp-what-ai-do setup [--provider ...] [--scope user\|project] [--dry-run] [--remove]` | Install or remove MCP config, hooks, and skills (alias: `install`) |
 | `mcp-what-ai-do serve [--port 4317] [--db PATH]` | Start the local HTTP viewer, REST API, and Streamable HTTP `/mcp` |
 | `mcp-what-ai-do --stdio [--no-http] [--db PATH]` | Run the MCP server over stdio (shares SQLite via WAL) |
-| `mcp-what-ai-do doctor [--url URL] [--project DIR] [--json]` | Check `/health`, HTTP/stdio MCP handshakes, provider configs, duplicate hooks, and legacy DBs |
+| `mcp-what-ai-do doctor [--url URL] [--project DIR] [--smoke] [--json]` | Run core + harness verification pipeline; `--smoke` executes an isolated temp-dir read/delegate capture check |
 | `mcp-what-ai-do proposals list\|approve\|reject [--workspace DIR] [--id ID]` | Review and decide on improvement proposals from the terminal |
-| `mcp-what-ai-do wad detect\|install\|analyze\|evaluate` | Project-scoped WAD analysis, learning ledger, and 9-check evaluator |
+| `mcp-what-ai-do wad detect\|install\|analyze\|evaluate\|doctor` | Project-scoped WAD analysis, learning ledger, 9-check evaluator, and `wad:doctor` live session verification (`--verify-session`) |
 
 ### Remote Access (Cloudflare Quick Tunnel)
 
@@ -137,7 +137,7 @@ bun run sandbox:init
 ## Documentation
 
 - [Backend Architecture](.docs/backend/ARCHITECTURE.md) — MCP/HTTP protocol, auth, `doctor`, and 19-tool reference
-- [Providers Architecture](.docs/backend/PROVIDERS.md) — Contract A normalizers, capture pipeline, and deduplication
+- [Providers & Harness Architecture](.docs/backend/PROVIDERS.md) — `HarnessAdapter`, `HarnessRegistry`, `VerificationCheck` pipeline, `wad:doctor`, and TCK
 - [Improvement Loop](.docs/backend/IMPROVEMENT_LOOP.md) — Proposal schema, 10 KB brief budget, transitions, and REST routes
 - [Improve Panel](.docs/frontend/IMPROVE_PANEL.md) — Viewer UI, evidence highlighting, accessibility, and sync
 - [Delete UX](.docs/frontend/DELETE_UX.md) — Confirmation dialogs, toasts, and session actions

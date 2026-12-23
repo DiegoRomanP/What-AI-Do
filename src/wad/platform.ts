@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { detectHarness } from "../harness/detect";
+import { resolveHarnessBySource, resolveHarnessPaths } from "../harness/registry";
 
 export type WadPlatform = "pi" | "claude" | "opencode" | "codex" | "antigravity" | "generic";
 
@@ -9,16 +9,6 @@ export interface WadDetection {
   evidence: string[];
 }
 
-const SOURCE_TO_PLATFORM: Partial<Record<string, WadPlatform>> = {
-  "antigravity-hook": "antigravity",
-  "claude-hook": "claude",
-  "claude-hook-child": "claude",
-  "codex-hook": "codex",
-  "opencode-plugin": "opencode",
-  "pi-bridge": "pi",
-  "pi-bridge-child": "pi",
-};
-
 export function platformFromSession(
   session: { agentName?: string },
   events?: Array<{ source?: string }>,
@@ -26,8 +16,8 @@ export function platformFromSession(
   if (events) {
     const inferred = new Set<WadPlatform>();
     for (const event of events) {
-      const mapped = event.source ? SOURCE_TO_PLATFORM[event.source] : undefined;
-      if (mapped) inferred.add(mapped);
+      const mapped = event.source ? resolveHarnessBySource(event.source) : undefined;
+      if (mapped && mapped !== "generic") inferred.add(mapped);
     }
     if (inferred.size === 1) return inferred.values().next().value;
   }
@@ -66,65 +56,31 @@ export interface WadPaths {
 }
 
 export function wadPaths(projectDir: string, platform: WadPlatform): WadPaths {
+  const resolved = resolveHarnessPaths(platform, "project", projectDir);
   const skillsDir = join(projectDir, ".agents", "skills");
-  const notes: string[] = [];
+  const hooksPath =
+    platform === "codex" && resolved.baseDir
+      ? join(resolved.baseDir, "hooks", "wad-hook.ts")
+      : resolved.hooksPath;
+  const piExtensionPath =
+    platform === "pi" && resolved.baseDir
+      ? join(resolved.baseDir, "extensions", "wad-commands.ts")
+      : null;
 
-  let agentsDir: string | null = null;
-  let commandsDir: string | null = null;
-  let hooksPath: string | null = null;
-  let piExtensionPath: string | null = null;
-
-  switch (platform) {
-    case "pi":
-      agentsDir = join(projectDir, ".pi", "agents");
-      commandsDir = null;
-      piExtensionPath = join(projectDir, ".pi", "extensions", "wad-commands.ts");
-      hooksPath = join(projectDir, ".pi", "extensions", "wad-hooks.ts");
-      notes.push("Pi usa una extensión para exponer /wad:improve y /wad:review.");
-      notes.push("Los hooks de Pi se registran mediante una extensión en .pi/extensions/wad-hooks.ts.");
-      break;
-    case "claude":
-      agentsDir = join(projectDir, ".claude", "agents");
-      commandsDir = join(projectDir, ".claude", "commands", "wad");
-      hooksPath = join(projectDir, ".claude", "settings.json");
-      notes.push("Claude usa comandos slash en .claude/commands/wad y hooks en .claude/settings.json.");
-      break;
-    case "opencode":
-      agentsDir = join(projectDir, ".opencode", "agents");
-      commandsDir = join(projectDir, ".opencode", "commands", "wad");
-      hooksPath = join(projectDir, ".opencode", "plugins", "wad-hooks.ts");
-      notes.push("OpenCode usa comandos en .opencode/commands/wad y un plugin en .opencode/plugins/wad-hooks.ts.");
-      break;
-    case "codex":
-      agentsDir = join(projectDir, ".codex", "agents");
-      commandsDir = join(projectDir, ".codex", "prompts", "wad");
-      hooksPath = join(projectDir, ".codex", "hooks", "wad-hook.ts");
-      notes.push("Codex usa prompts en .codex/prompts/wad; el cableado de hooks es experimental.");
-      break;
-    case "antigravity":
-      agentsDir = null;
-      commandsDir = null;
-      hooksPath = join(projectDir, ".agents", "hooks.json");
-      notes.push("Antigravity usa hooks en .agents/hooks.json y skills en .agents/skills.");
-      break;
-    case "generic":
-      notes.push("Plataforma genérica: solo se instalan skills en .agents/skills (sin agentes, comandos ni hooks nativos).");
-      break;
-    default: {
-      const unsupported: never = platform;
-      throw new Error(`Plataforma WAD no soportada: ${String(unsupported)}`);
-    }
-  }
+  const notes =
+    platform === "codex"
+      ? ["Codex usa prompts en .codex/prompts/wad; el cableado de hooks es experimental."]
+      : [...resolved.notes];
 
   return {
     platform,
     skillsDir,
-    agentsDir,
-    commandsDir,
+    agentsDir: resolved.agentsDir,
+    commandsDir: resolved.commandsDir,
     hooksPath,
     piExtensionPath,
-    supportsAgents: agentsDir !== null,
-    supportsCommands: commandsDir !== null,
+    supportsAgents: resolved.agentsDir !== null,
+    supportsCommands: resolved.commandsDir !== null,
     supportsHooks: hooksPath !== null,
     notes,
   };

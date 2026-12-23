@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dataDir, defaultDbPath, findProjectRoot, packageRoot, tokenFilePath } from "../src/paths";
 import { ProposalInputSchema } from "../src/improvement/schema";
-import { isProviderId } from "../src/providers/registry";
+import { isProviderId } from "../src/harness/registry";
 import { TraceStore } from "../src/store/sqlite";
 
 const tempDirs: string[] = [];

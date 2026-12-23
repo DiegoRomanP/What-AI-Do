@@ -13,7 +13,7 @@ import {
   type Platform,
   type SetupTarget,
 } from "./install";
-import { isProviderId } from "./providers/registry";
+import { isProviderId } from "./harness/registry";
 import { HUMAN_TRANSITIONS } from "./improvement/schema";
 import { detectWadPlatform, type WadPlatform } from "./wad/platform";
 import { installWad } from "./wad/install";
@@ -23,6 +23,7 @@ import { loadLearningLedger, recordProposalInLedger } from "./wad/ledger";
 import { defaultDbPath } from "./paths";
 import { TraceBus } from "./store/bus";
 import { TraceStore } from "./store/sqlite";
+import { runSmokeTest, verifySmokeSession } from "./verification/smoke";
 
 function getFlag(args: string[], name: string): string | undefined {
   const idx = args.indexOf(name);
@@ -145,6 +146,27 @@ async function main() {
   }
 
   if (command === "doctor") {
+    if (hasFlag(args, "--smoke")) {
+      const result = await runSmokeTest({
+        projectDir: getFlag(args, "--project"),
+        homeDir: getFlag(args, "--home"),
+        dbPath: getFlag(args, "--db"),
+        keep: hasFlag(args, "--keep"),
+      });
+      if (hasFlag(args, "--json")) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log(
+          `[smoke] ok=${result.ok} harness=${result.harness} sessionId=${result.sessionId} read=${result.capturedEvents.read} delegated=${result.capturedEvents.delegated} cleaned=${result.tempDirCleaned} durationMs=${result.durationMs}`,
+        );
+        for (const check of result.checks) {
+          const tag = check.status === "ok" ? "[OK]" : check.status === "warn" ? "[WARN]" : "[FAIL]";
+          console.log(`${tag} ${check.id} — ${check.message}`);
+        }
+      }
+      process.exitCode = result.ok ? 0 : 1;
+      return;
+    }
     const report = await runDoctor({
       url: getFlag(args, "--url"),
       token: authToken,
@@ -347,6 +369,77 @@ async function main() {
       process.exit(1);
     }
 
+    if (subcommand === "doctor") {
+      const verifySessionId = getFlag(args, "--verify-session");
+      if (hasFlag(args, "--verify-session") && !verifySessionId) {
+        console.error("Missing value for --verify-session");
+        process.exit(1);
+      }
+      const dbFlag = getFlag(args, "--db");
+      if (hasFlag(args, "--db") && !dbFlag) {
+        console.error("Missing value for --db");
+        process.exit(1);
+      }
+      if (verifySessionId) {
+        const explicitDb = dbFlag ?? process.env.WHAT_AI_DO_DB;
+        const projectDb = join(resolve(projectDir), ".what-ai-do", "traces.db");
+        const verifyDbPath = explicitDb
+          ? explicitDb
+          : existsSync(projectDb)
+            ? projectDb
+            : defaultDbPath({ create: false, projectDir });
+        const verification = verifySmokeSession({
+          dbPath: verifyDbPath,
+          sessionId: verifySessionId,
+          tempPrefix: getFlag(args, "--temp-prefix"),
+        });
+        if (hasFlag(args, "--json")) {
+          console.log(JSON.stringify(verification, null, 2));
+        } else {
+          console.log(
+            `[verify-session] ok=${verification.ok} read=${verification.read} delegated=${verification.delegated} matched=${verification.matchedEvents} — ${verification.detail}`,
+          );
+        }
+        process.exitCode = verification.ok ? 0 : 1;
+        return;
+      }
+      if (hasFlag(args, "--smoke")) {
+        const result = await runSmokeTest({
+          projectDir,
+          homeDir: getFlag(args, "--home"),
+          dbPath: dbFlag,
+          keep: hasFlag(args, "--keep"),
+        });
+        if (hasFlag(args, "--json")) {
+          console.log(JSON.stringify(result, null, 2));
+        } else {
+          console.log(
+            `[smoke] ok=${result.ok} harness=${result.harness} sessionId=${result.sessionId} read=${result.capturedEvents.read} delegated=${result.capturedEvents.delegated} cleaned=${result.tempDirCleaned} durationMs=${result.durationMs}`,
+          );
+          for (const check of result.checks) {
+            const tag = check.status === "ok" ? "[OK]" : check.status === "warn" ? "[WARN]" : "[FAIL]";
+            console.log(`${tag} ${check.id} — ${check.message}`);
+          }
+        }
+        process.exitCode = result.ok ? 0 : 1;
+        return;
+      }
+      const report = await runDoctor({
+        url: getFlag(args, "--url"),
+        token: authToken,
+        projectDir,
+        homeDir: getFlag(args, "--home"),
+        dbPath: resolveDbPath(args, { create: false, projectDir }),
+      });
+      if (hasFlag(args, "--json")) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log(formatDoctorReport(report));
+      }
+      process.exitCode = report.ok ? 0 : 1;
+      return;
+    }
+
     if (subcommand === "detect") {
       const detection = detectWadPlatform({ cwd: projectDir });
       if (hasFlag(args, "--json")) {
@@ -542,7 +635,7 @@ async function main() {
     }
 
     console.error(`Unknown wad subcommand: ${subcommand ?? "(missing)"}`);
-    console.error("Usage: bun run src/cli.ts wad <detect|install|evaluate|analyze> [options]");
+    console.error("Usage: bun run src/cli.ts wad <detect|install|evaluate|analyze|doctor> [options]");
     process.exit(1);
   }
 
@@ -558,10 +651,11 @@ async function main() {
   console.error(
     "  proposals <list|approve|reject> [--workspace DIR] [--id ID] [--note TEXT] [--json]",
   );
-  console.error("  doctor [--url URL] [--token TOKEN] [--project DIR] [--json]");
+  console.error("  doctor [--url URL] [--token TOKEN] [--project DIR] [--smoke] [--db PATH] [--keep] [--json]");
   console.error("  wad detect [--project DIR] [--json]");
   console.error("  wad install [--platform P] [--project DIR] [--dry-run]");
   console.error("  wad evaluate [--project DIR] [--platform P] [--json]");
+  console.error("  wad doctor [--smoke] [--verify-session ID] [--db PATH] [--project DIR] [--keep] [--json]");
   console.error(
     "  wad analyze [--session ID] [--last N] [--db PATH] [--project DIR] [--record-ledger] [--json]",
   );

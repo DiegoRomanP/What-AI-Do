@@ -1,4 +1,11 @@
-import type { ProviderId } from "../providers/types";
+import type {
+  InstallAction,
+  InstallContext,
+  NormalizedHook,
+  ProviderId,
+  ProviderStatus,
+} from "../providers/types";
+import type { VerificationCheck, VerificationContext } from "../verification/types";
 
 export type HarnessId = "claude" | "antigravity" | "pi" | "opencode" | "codex" | "generic";
 
@@ -28,4 +35,21 @@ export interface HarnessPaths {
   commandsDir: string | null;
   extensionPath: string | null;
   notes: string[];
+}
+
+export type HarnessVerifyContext = VerificationContext;
+
+export interface HarnessAdapter {
+  id: HarnessId;
+  concrete: boolean;
+  eventSources: readonly string[];
+  envMarkers: readonly string[];
+  projectMarkers: readonly string[];
+  userMarkers: readonly string[];
+  resolvePaths(scope: "project" | "user", projectDir: string, homeDir?: string): HarnessPaths;
+  install(ctx: InstallContext): InstallAction[];
+  inspect(ctx: InstallContext): ProviderStatus;
+  verify(ctx: HarnessVerifyContext): VerificationCheck[];
+  normalizeHook?(raw: unknown): NormalizedHook | null;
+  hookResponse?(raw: unknown): string;
 }
