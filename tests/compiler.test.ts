@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { compileGraph } from "../src/graph/compiler";
-import type { TraceEvent, TraceSession } from "../src/graph/types";
+import type { EventPayloadMap, EventType, TraceEvent, TraceSession } from "../src/graph/types";
 
 const baseSession: TraceSession = {
   id: "sess-1",
@@ -181,5 +181,99 @@ describe("compileGraph", () => {
     // Deterministic seeds across calls
     const wrappedAgain = compileGraph(baseSession, events, "wrapped");
     expect(wrappedAgain.nodes.map((n) => n.seed)).toEqual(wrapped.nodes.map((n) => n.seed));
+  });
+});
+
+function traceEvent<T extends EventType>(
+  sessionId: string,
+  seq: number,
+  type: T,
+  payload: EventPayloadMap[T],
+  extra: Partial<TraceEvent> = {},
+): TraceEvent {
+  return {
+    id: `${sessionId}-${seq}`,
+    sessionId,
+    seq,
+    type,
+    source: "claude-hook",
+    timestamp: seq * 100,
+    payload,
+    ...extra,
+  };
+}
+
+const command = (seq: number, text: string, description?: string) =>
+  traceEvent("sess-1", seq, "command", { command: text, status: "ok", ...(description ? { description } : {}) });
+
+describe("compileGraph readable nodes", () => {
+  test("titles, numbers and phases follow what each action does", () => {
+    const graph = compileGraph(baseSession, [
+      traceEvent("sess-1", 1, "session_start", { title: "Fix greeting bug", agentName: "pi" }),
+      command(2, "cd /tmp/x && cat package.json"),
+      command(3, "bun test"),
+      command(4, "bun run dev", "Arranca el servidor de desarrollo con recarga en caliente"),
+      traceEvent("sess-1", 5, "file_edit", { path: "a.ts", changeType: "modify", diffHunks: [], additions: 1, deletions: 0 }),
+      traceEvent("sess-1", 6, "session_end", { status: "completed" }),
+    ]);
+
+    expect(graph.nodes.map((n) => n.title)).toEqual([
+      "Fix greeting bug",
+      "$ cat package.json",
+      "Ejecutó los tests",
+      "Arranca el servidor de desarrollo con recarga en caliente",
+      "Editó a.ts",
+      "Sesión terminada",
+    ]);
+    expect(graph.nodes.map((n) => n.number)).toEqual([undefined, "1", "2", "3", "4", undefined]);
+    expect(graph.nodes.map((n) => n.category)).toEqual([undefined, "explore", "verify", "run", "edit", undefined]);
+    expect(graph.nodes.every((n) => n.harness === "claude")).toBe(true);
+    expect(graph.phases.map((p) => [p.kind, p.label])).toEqual([
+      ["explore", "Explorar"],
+      ["verify", "Verificar"],
+      ["run", "Ejecutar"],
+      ["edit", "Editar"],
+    ]);
+  });
+
+  test("merges repeated reads under a number range only when no description would be lost", () => {
+    const read = (seq: number, description?: string) =>
+      traceEvent("sess-1", seq, "file_read", { path: "a.ts", ...(description ? { description } : {}) });
+
+    const merged = compileGraph(baseSession, [read(1), read(2)]);
+    expect(merged.nodes.map((n) => [n.number, n.badgeCount])).toEqual([["1–2", 2]]);
+
+    const split = compileGraph(baseSession, [read(1, "Mira la cabecera"), read(2, "Mira el pie")]);
+    expect(split.nodes.map((n) => n.title)).toEqual(["Mira la cabecera", "Mira el pie"]);
+  });
+
+  test("anchors every descendant branch to a node of its own parent", () => {
+    const spawn = (sessionId: string, seq: number, toolCallId: string) =>
+      traceEvent(sessionId, seq, "subagent", { agentName: "r", task: "t", status: "ok" }, { toolCallId });
+    const child = (id: string, parentSessionId: string, originToolCallId: string, events: TraceEvent[]) => ({
+      session: { ...baseSession, id, parentSessionId, originToolCallId },
+      events,
+    });
+
+    const graph = compileGraph(baseSession, [spawn("sess-1", 1, "call-a")], "wrapped", [
+      child("grandchild", "kid", "call-b", [traceEvent("grandchild", 1, "file_read", { path: "c.ts" })]),
+      child("kid", "sess-1", "call-a", [spawn("kid", 1, "call-b")]),
+    ]);
+
+    const nodeOf = (number: string) => graph.nodes.find((n) => n.number === number)!;
+    expect(graph.branches.map((b) => [b.id, b.anchorNodeId])).toEqual([
+      ["kid", nodeOf("1").id],
+      ["grandchild", nodeOf("1.1").id],
+    ]);
+    expect(nodeOf("1.1.1").branchId).toBe("grandchild");
+    expect(graph.summary.subagents).toBe(2);
+  });
+
+  test("compiles 350 events well under one second", () => {
+    const events = Array.from({ length: 350 }, (_, i) => command(i + 1, `cd /tmp/x && grep -rn "a${i}" src | head`));
+    const started = performance.now();
+    const graph = compileGraph(baseSession, events);
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(graph.nodes.length).toBe(350);
   });
 });

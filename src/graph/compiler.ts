@@ -1,5 +1,9 @@
+import { compileActivity, harnessOf } from "./activity";
+import { describeEvent, eventStatus, shortPath, truncateText } from "./describe";
 import type {
-  CommandPayload,
+  ActivityAction,
+  ActivityCategory,
+  ActivityGroup,
   CompiledGraph,
   EventType,
   ExplorePayload,
@@ -12,7 +16,7 @@ import type {
   PhaseFrame,
   SessionEndPayload,
   SessionStartPayload,
-  SubagentPayload,
+  SessionTree,
   ThoughtPayload,
   ToolCallPayload,
   TraceEvent,
@@ -38,19 +42,6 @@ function deterministicSeed(input: string): number {
   return (hash >>> 0) % 2147483647 || 1;
 }
 
-function shortPath(path: string): string {
-  const normalized = path.replace(/\\/g, "/");
-  const parts = normalized.split("/").filter(Boolean);
-  if (parts.length <= 2) return normalized || ".";
-  return `…/${parts.slice(-2).join("/")}`;
-}
-
-function truncateText(text: string, max: number): string {
-  const single = text.replace(/\s+/g, " ").trim();
-  if (single.length <= max) return single;
-  return `${single.slice(0, max - 1)}…`;
-}
-
 function getFilePath(event: TraceEvent): string | undefined {
   if (event.type === "file_read") return (event.payload as FileReadPayload).path;
   if (event.type === "file_edit") return (event.payload as FileEditPayload).path;
@@ -58,17 +49,38 @@ function getFilePath(event: TraceEvent): string | undefined {
   return undefined;
 }
 
-function phaseKindForType(type: EventType): PhaseFrame["kind"] | null {
-  if (type === "explore" || type === "file_read") return "explore";
-  if (type === "file_edit") return "edit";
-  if (type === "command") return "verify";
-  return null;
-}
+const PHASE_LABELS: Record<PhaseFrame["kind"], string> = {
+  explore: "Explorar",
+  edit: "Editar",
+  run: "Ejecutar",
+  verify: "Verificar",
+};
 
-function phaseLabel(kind: PhaseFrame["kind"]): string {
-  if (kind === "explore") return "Explore";
-  if (kind === "edit") return "Edit";
-  return "Verify";
+const THOUGHT_LABELS: Record<NonNullable<ThoughtPayload["kind"]>, string> = {
+  prompt: "petición",
+  plan: "plan",
+  thinking: "razonamiento",
+  decision: "decisión",
+  response: "respuesta",
+};
+
+const CHANGE_LABELS: Record<FileEditPayload["changeType"], string> = {
+  create: "creado",
+  modify: "modificado",
+  delete: "eliminado",
+  rename: "renombrado",
+};
+
+const SKIP_LABELS: Record<NonNullable<FileEditPayload["skippedReason"]>, string> = {
+  sensitive: "sensible",
+  binary: "binario",
+  too_large: "demasiado grande",
+};
+
+const STATUS_TYPES = new Set<EventType>(["tool_call", "command", "subagent", "session_end"]);
+
+function phaseKindFor(category: ActivityCategory | undefined): PhaseFrame["kind"] | null {
+  return category && category in PHASE_LABELS ? (category as PhaseFrame["kind"]) : null;
 }
 
 function nodeSizeForType(type: EventType): { width: number; height: number } {
@@ -78,111 +90,100 @@ function nodeSizeForType(type: EventType): { width: number; height: number } {
   return { width: NODE_WIDTH, height: NODE_HEIGHT };
 }
 
-function buildNodeMeta(events: TraceEvent[]): {
-  title: string;
-  subtitle?: string;
-  status?: "ok" | "error";
-  stats?: GraphNode["stats"];
-  filePath?: string;
-} {
+function buildSubtitle(events: TraceEvent[], action: ActivityAction | undefined): string | undefined {
   const first = events[0];
   const last = events[events.length - 1];
 
   switch (first.type) {
     case "session_start": {
       const p = first.payload as SessionStartPayload;
-      return {
-        title: truncateText(p.title || "Session Start", 26),
-        subtitle: truncateText(p.model ? `${p.agentName} · ${p.model}` : p.agentName, 30),
-      };
+      return truncateText(p.model ? `${p.agentName} · ${p.model}` : p.agentName, 30);
     }
     case "session_end": {
-      const p = first.payload as SessionEndPayload;
-      return {
-        title: p.status === "failed" ? "Session Failed" : p.status === "stopped" ? "Session Stopped" : "Session Done",
-        subtitle: p.summary ? truncateText(p.summary, 30) : p.status,
-        status: p.status === "failed" ? "error" : "ok",
-      };
+      const { summary } = first.payload as SessionEndPayload;
+      return summary ? truncateText(summary, 30) : undefined;
     }
-    case "thought": {
-      const p = first.payload as ThoughtPayload;
-      return {
-        title: truncateText(p.summary || "Reasoning", 28),
-        subtitle: p.kind ? `thought · ${p.kind}` : "thought",
-      };
-    }
+    case "thought":
+      return THOUGHT_LABELS[(first.payload as ThoughtPayload).kind ?? "thinking"];
     case "explore": {
-      const p = first.payload as ExplorePayload;
-      const totalEntries = events.reduce((acc, ev) => {
-        const ep = ev.payload as ExplorePayload;
-        return acc + (ep.totalCount ?? ep.entries.length);
-      }, 0);
-      return {
-        title: `${p.action}: ${truncateText(shortPath(p.path), 22)}`,
-        subtitle: p.pattern
-          ? truncateText(`/${p.pattern}/ · ${totalEntries} items`, 30)
-          : `${totalEntries} items`,
-        stats: { entriesCount: totalEntries },
-        filePath: p.path,
-      };
+      const { pattern } = first.payload as ExplorePayload;
+      const items = `${countEntries(events)} elementos`;
+      return pattern ? truncateText(`/${pattern}/ · ${items}`, 30) : items;
     }
     case "file_read": {
-      const p = first.payload as FileReadPayload;
       const ranges = events
-        .map((ev) => {
-          const rp = ev.payload as FileReadPayload;
-          if (rp.lineStart && rp.lineEnd) return `L${rp.lineStart}-${rp.lineEnd}`;
-          return null;
-        })
-        .filter(Boolean);
-      return {
-        title: truncateText(shortPath(p.path), 26),
-        subtitle:
-          events.length > 1
-            ? `${events.length} reads${ranges.length ? ` · ${ranges[ranges.length - 1]}` : ""}`
-            : ranges[0] ?? "read file",
-        filePath: p.path,
-      };
+        .map((ev) => ev.payload as FileReadPayload)
+        .filter((p) => p.lineStart && p.lineEnd)
+        .map((p) => `L${p.lineStart}-${p.lineEnd}`);
+      const lastRange = ranges[ranges.length - 1];
+      if (events.length === 1) return lastRange ?? "lectura";
+      return `${events.length} lecturas${lastRange ? ` · ${lastRange}` : ""}`;
     }
     case "file_edit": {
       const p = last.payload as FileEditPayload;
-      const additions = events.reduce((sum, ev) => sum + ((ev.payload as FileEditPayload).additions ?? 0), 0);
-      const deletions = events.reduce((sum, ev) => sum + ((ev.payload as FileEditPayload).deletions ?? 0), 0);
-      const suffix = p.skippedReason ? ` (${p.skippedReason})` : p.redacted ? " (redacted)" : "";
-      return {
-        title: truncateText(shortPath(p.path), 26),
-        subtitle: `+${additions} -${deletions} · ${p.changeType}${suffix}`,
-        stats: { additions, deletions },
-        filePath: p.path,
-      };
+      const { additions, deletions } = sumChanges(events);
+      const suffix = p.skippedReason ? ` (${SKIP_LABELS[p.skippedReason]})` : p.redacted ? " (oculto)" : "";
+      return `+${additions} −${deletions} · ${CHANGE_LABELS[p.changeType] ?? "modificado"}${suffix}`;
     }
     case "tool_call": {
       const p = first.payload as ToolCallPayload;
-      return {
-        title: truncateText(p.toolName, 26),
-        subtitle: p.status === "error" ? "tool error" : truncateText(p.resultPreview || "tool call", 30),
-        status: p.status,
-      };
+      return p.status === "error" ? "falló" : truncateText(p.resultPreview || p.toolName || "herramienta", 30);
     }
-    case "command": {
-      const p = first.payload as CommandPayload;
-      const codeLabel = p.exitCode === undefined || p.exitCode === null ? p.status : `exit ${p.exitCode}`;
-      return {
-        title: `$ ${truncateText(p.command, 25)}`,
-        subtitle: codeLabel,
-        status: p.status,
-      };
-    }
-    case "subagent": {
-      const p = first.payload as SubagentPayload;
-      const status = p.status === "error" ? "error" : p.status === "running" ? undefined : "ok";
-      return {
-        title: `Subagent · ${truncateText(p.agentName, 16)}`,
-        subtitle: truncateText(p.task || p.summary || p.status, 30),
-        status,
-      };
-    }
+    case "command":
+      if (first.state) return first.state === "running" ? "en ejecución" : "interrumpido";
+      return action?.outcome ?? "correcto";
+    case "subagent":
+      return action?.subagent ? truncateText(action.subagent.name, 30) : undefined;
   }
+}
+
+function countEntries(events: TraceEvent[]): number {
+  return events.reduce((total, ev) => {
+    const p = ev.payload as ExplorePayload;
+    return total + (p.totalCount ?? p.entries?.length ?? 0);
+  }, 0);
+}
+
+function sumChanges(events: TraceEvent[]): { additions: number; deletions: number } {
+  return {
+    additions: events.reduce((sum, ev) => sum + ((ev.payload as FileEditPayload).additions ?? 0), 0),
+    deletions: events.reduce((sum, ev) => sum + ((ev.payload as FileEditPayload).deletions ?? 0), 0),
+  };
+}
+
+function buildNodeMeta(
+  events: TraceEvent[],
+  actions: Map<string, ActivityAction>,
+): Pick<GraphNode, "title" | "subtitle" | "number" | "category" | "harness" | "status" | "stats" | "filePath"> {
+  const first = events[0];
+  const action = actions.get(first.id);
+  const lastNumber = actions.get(events[events.length - 1].id)?.number;
+  const isLifecycle = first.type === "session_start" || first.type === "session_end";
+  const described = action ?? describeEvent(first);
+  const state = eventStatus(first);
+  const harness = harnessOf(first.source);
+  const filePath = getFilePath(first);
+
+  return {
+    title:
+      first.type === "session_start"
+        ? truncateText((first.payload as SessionStartPayload).title || described.sentence, 26)
+        : described.sentence,
+    subtitle: buildSubtitle(events, action),
+    ...(action
+      ? { number: lastNumber && lastNumber !== action.number ? `${action.number}–${lastNumber}` : action.number }
+      : {}),
+    ...(isLifecycle ? {} : { category: described.category }),
+    ...(harness ? { harness } : {}),
+    status: STATUS_TYPES.has(first.type) && (state === "ok" || state === "error") ? state : undefined,
+    stats:
+      first.type === "explore"
+        ? { entriesCount: countEntries(events) }
+        : first.type === "file_edit"
+          ? sumChanges(events)
+          : undefined,
+    filePath,
+  };
 }
 
 function canCollapse(group: TraceEvent[], next: TraceEvent): boolean {
@@ -193,6 +194,8 @@ function canCollapse(group: TraceEvent[], next: TraceEvent): boolean {
   if (prev.turnIndex !== undefined && next.turnIndex !== undefined && prev.turnIndex !== next.turnIndex) {
     return false;
   }
+  const description = (event: TraceEvent) => (event.payload as { description?: string }).description;
+  if (description(prev) !== description(next)) return false;
   const prevPath = getFilePath(prev);
   const nextPath = getFilePath(next);
   return Boolean(prevPath && nextPath && prevPath === nextPath);
@@ -225,12 +228,12 @@ function buildNodesForSession(
   sessionId: string,
   groups: TraceEvent[][],
   layout: LayoutMode,
-  seedPrefix: string,
+  actions: Map<string, ActivityAction>,
 ): GraphNode[] {
   return groups.map((group, index) => {
     const first = group[0];
     const last = group[group.length - 1];
-    const meta = buildNodeMeta(group);
+    const meta = buildNodeMeta(group, actions);
     const { width, height } = nodeSizeForType(first.type);
 
     const cellW = NODE_WIDTH + GAP_X;
@@ -267,22 +270,18 @@ function buildNodesForSession(
       stepNumber: index + 1,
       type: first.type,
       source: first.source,
-      title: meta.title,
-      subtitle: meta.subtitle,
+      ...meta,
       turnIndex: first.turnIndex,
       timestamp: first.timestamp,
       durationMs: totalDuration > 0 ? totalDuration : undefined,
       badgeCount: group.length,
-      status: meta.status,
       ...(nodeState ? { state: nodeState } : {}),
-      stats: meta.stats,
-      filePath: meta.filePath,
       sessionId,
       x: Math.round(x),
       y: Math.round(y),
       width,
       height,
-      seed: deterministicSeed(`${seedPrefix}:${first.id}`),
+      seed: deterministicSeed(`${sessionId}:${first.id}`),
     };
   });
 }
@@ -320,7 +319,7 @@ function buildReferenceEdges(nodes: GraphNode[], existing: GraphEdge[]): GraphEd
           from: readNode.id,
           to: node.id,
           kind: "reference",
-          label: alreadyAdjacent ? undefined : "edited",
+          label: alreadyAdjacent ? undefined : "editado",
           dashed: true,
         });
       }
@@ -348,7 +347,7 @@ function buildPhases(sessionId: string, nodes: GraphNode[], layout: LayoutMode):
     phases.push({
       id: phaseId,
       kind: activePhase.kind,
-      label: phaseLabel(activePhase.kind),
+      label: PHASE_LABELS[activePhase.kind],
       nodeIds: activePhase.nodes.map((n) => n.id),
       x: Math.round(minX),
       y: Math.round(minY),
@@ -360,7 +359,7 @@ function buildPhases(sessionId: string, nodes: GraphNode[], layout: LayoutMode):
   };
 
   for (const node of nodes) {
-    const kind = phaseKindForType(node.type);
+    const kind = phaseKindFor(node.category);
     if (!kind) {
       flushPhase();
       continue;
@@ -383,46 +382,51 @@ function buildPhases(sessionId: string, nodes: GraphNode[], layout: LayoutMode):
   return phases;
 }
 
-function findAnchorNode(rootNodes: GraphNode[], rootEvents: TraceEvent[], child: TraceSession): string {
-  const nodeByEventId = new Map<string, GraphNode>();
-  for (const node of rootNodes) {
-    for (const eventId of node.eventIds) nodeByEventId.set(eventId, node);
-  }
+function findAnchorNode(parentNodes: GraphNode[], spawnEventId: string, child: TraceSession): string {
+  const exact = parentNodes.find((node) => node.eventIds.includes(spawnEventId));
+  if (exact) return exact.id;
+  const preceding = parentNodes.filter((node) => node.timestamp <= child.createdAt);
+  const nearest = [...preceding].reverse().find((node) => node.type === "subagent") ?? preceding.at(-1);
+  return (nearest ?? parentNodes.at(-1))?.id ?? "";
+}
 
-  // 1. Exact anchor via the spawning tool call id
-  if (child.originToolCallId) {
-    for (const ev of rootEvents) {
-      if (ev.toolCallId === child.originToolCallId) {
-        const node = nodeByEventId.get(ev.id);
-        if (node) return node.id;
-      }
+function buildSessionTree(session: TraceSession, events: TraceEvent[], descendants: CompileChildInput[]): SessionTree {
+  const root: SessionTree = { session, events, children: [] };
+  const pending = new Map(descendants.map((child) => [child.session.id, child]));
+  pending.delete(session.id);
+
+  const adopt = (parent: SessionTree, child: CompileChildInput): void => {
+    pending.delete(child.session.id);
+    const node: SessionTree = { ...child, children: [] };
+    parent.children.push(node);
+    attach(node);
+  };
+  const attach = (parent: SessionTree): void => {
+    for (const child of pending.values()) {
+      if (child.session.parentSessionId === parent.session.id) adopt(parent, child);
     }
-  }
+  };
 
-  // 2. Exact anchor via runId recorded in a parent subagent event
-  if (child.runId) {
-    for (const ev of rootEvents) {
-      if (ev.type !== "subagent") continue;
-      const payload = ev.payload as SubagentPayload;
-      if (payload.runId === child.runId) {
-        const node = nodeByEventId.get(ev.id);
-        if (node) return node.id;
-      }
-    }
+  attach(root);
+  while (pending.size) {
+    const remaining = [...pending.values()];
+    const next = remaining.find((child) => !pending.has(child.session.parentSessionId ?? "")) ?? remaining[0];
+    adopt(root, next);
   }
+  return root;
+}
 
-  // 3. Correlate the closest parent subagent node created before the child appeared
-  const subagentNodes = rootNodes
-    .filter((n) => n.type === "subagent" && n.timestamp <= child.createdAt)
-    .sort((a, b) => b.timestamp - a.timestamp);
-  if (subagentNodes.length > 0) return subagentNodes[0].id;
-
-  // 4. Fallback: nearest preceding root node
-  let fallback: GraphNode | undefined;
-  for (const node of rootNodes) {
-    if (node.timestamp <= child.createdAt) fallback = node;
+function indexActions(
+  groups: ActivityGroup[],
+  byEvent: Map<string, ActivityAction>,
+  spawnBySession: Map<string, string>,
+): void {
+  for (const action of groups.flatMap((group) => group.actions)) {
+    for (const eventId of action.eventIds) byEvent.set(eventId, action);
+    if (!action.subagent) continue;
+    if (action.subagent.sessionId) spawnBySession.set(action.subagent.sessionId, action.primaryEventId);
+    indexActions(action.subagent.groups, byEvent, spawnBySession);
   }
-  return fallback?.id ?? rootNodes[rootNodes.length - 1]?.id ?? "";
 }
 
 function branchStatus(child: TraceSession, events: TraceEvent[]): GraphBranch["status"] {
@@ -439,9 +443,14 @@ export function compileGraph(
   layout: LayoutMode = "wrapped",
   children: CompileChildInput[] = [],
 ): CompiledGraph {
+  const actions = new Map<string, ActivityAction>();
+  const spawnBySession = new Map<string, string>();
+  const tree = buildSessionTree(session, events, children);
+  indexActions(compileActivity(tree).groups, actions, spawnBySession);
+
   const sorted = [...events].sort((a, b) => a.seq - b.seq);
   const rootGroups = collapseGroups(sorted);
-  const rootNodes = buildNodesForSession(session.id, rootGroups, layout, session.id);
+  const rootNodes = buildNodesForSession(session.id, rootGroups, layout, actions);
   const phases = buildPhases(session.id, rootNodes, layout);
 
   const allNodes: GraphNode[] = [...rootNodes];
@@ -459,21 +468,22 @@ export function compileGraph(
   const branches: GraphBranch[] = [];
   let cursorY = rootBottom + BRANCH_GAP_Y;
 
-  for (const child of children) {
+  const addBranch = (child: SessionTree, parentNodes: GraphNode[], parentAnchorId: string): void => {
     const childSorted = [...child.events].sort((a, b) => a.seq - b.seq);
     // The branch header already summarizes this child session lifecycle.
     const visibleChildEvents = childSorted.filter(
       (ev) => ev.type !== "session_start" && ev.type !== "session_end",
     );
     const childGroups = collapseGroups(visibleChildEvents);
-    const childNodes = buildNodesForSession(child.session.id, childGroups, layout, child.session.id);
-    const agentName = child.session.agentName || "subagent";
+    const childNodes = buildNodesForSession(child.session.id, childGroups, layout, actions);
+    const agentName = child.session.agentName || "subagente";
     for (const node of childNodes) {
       node.branchId = child.session.id;
       node.agentName = agentName;
     }
 
-    const anchorNodeId = findAnchorNode(rootNodes, sorted, child.session);
+    const anchorNodeId =
+      findAnchorNode(parentNodes, spawnBySession.get(child.session.id) ?? "", child.session) || parentAnchorId;
     const startEv = childSorted.find((ev) => ev.type === "session_start");
     const task =
       child.session.prompt ??
@@ -514,7 +524,7 @@ export function compileGraph(
           from: anchorNodeId,
           to: childNodes[0].id,
           kind: "branch",
-          label: `subagent ${agentName}`,
+          label: `subagente ${agentName}`,
           dashed: true,
         });
       }
@@ -540,7 +550,11 @@ export function compileGraph(
       });
       cursorY += 110 + BRANCH_GAP_Y;
     }
-  }
+
+    for (const next of child.children) addBranch(next, childNodes, anchorNodeId);
+  };
+
+  for (const child of tree.children) addBranch(child, rootNodes, "");
 
   // Canvas bounds include every branch frame and node
   const maxX = allNodes.length
