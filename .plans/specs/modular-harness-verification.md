@@ -1,6 +1,6 @@
 # Modular Harness Architecture, Verification Pipeline & Fast Live Self-Test (`wad:doctor`)
 
-**Estado:** `aprobado` · **Fecha:** `2026-12-22`
+**Estado:** `terminado` · **Fecha:** `2026-12-22`
 
 ## Fases
 
