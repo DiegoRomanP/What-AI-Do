@@ -183,7 +183,14 @@ function toolCategory(toolName: string): ActivityCategory {
     : "other";
 }
 
-function describeByType(event: TraceEvent): ActionDescription {
+function describeMessage(args: Record<string, unknown>, parentSessionId?: string): string {
+  const to =
+    args.Recipient === parentSessionId ? "Informó al agente que le delegó" : "Envió un mensaje a otro agente";
+  const message = clip(args.Message, MAX_COMMAND_CHARS);
+  return message ? `${to}: «${message}»` : to;
+}
+
+function describeByType(event: TraceEvent, parentSessionId?: string): ActionDescription {
   switch (event.type) {
     case "session_start":
       return { category: "other", sentence: "Inicio de sesión" };
@@ -225,6 +232,10 @@ function describeByType(event: TraceEvent): ActionDescription {
         rawName === "call_mcp_tool" && typeof ServerName === "string" && typeof ToolName === "string"
           ? `mcp__${ServerName}__${ToolName}`
           : String(rawName ?? "herramienta");
+      const sent = (args ?? {}) as Record<string, unknown>;
+      if (toolName === "send_message" && typeof sent.Recipient === "string") {
+        return { category: "other", sentence: describeMessage(sent, parentSessionId) };
+      }
       const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
       return {
         category: toolCategory(toolName),
@@ -246,8 +257,8 @@ function failureOutcome(event: TraceEvent): string | undefined {
   return typeof exitCode === "number" && exitCode !== 0 ? `falló · código ${exitCode}` : "falló";
 }
 
-export function describeEvent(event: TraceEvent): ActionDescription {
-  const described = describeByType(event);
+export function describeEvent(event: TraceEvent, parentSessionId?: string): ActionDescription {
+  const described = describeByType(event, parentSessionId);
   const own = clip((event.payload as { description?: string }).description, Number.POSITIVE_INFINITY);
   const outcome = failureOutcome(event) ?? described.outcome;
   return {

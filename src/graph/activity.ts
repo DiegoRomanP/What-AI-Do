@@ -151,13 +151,14 @@ function buildSubagent({ event, child }: Item, number: string): ActivitySubagent
   };
 }
 
-function buildAction(item: Item, number: string): ActivityAction {
+function buildAction(item: Item, number: string, parentSessionId?: string): ActivityAction {
   const { event } = item;
   const subagent = event.type === "subagent" ? buildSubagent(item, number) : undefined;
   const described = describeEvent(
     subagent
       ? { ...event, payload: { ...(event.payload as SubagentPayload), agentName: subagent.name, task: subagent.task ?? "" } }
       : event,
+    parentSessionId,
   );
   const harness = harnessOf(event.source);
   const path = event.type === "file_read" || event.type === "explore" ? (event.payload as FileReadPayload).path : undefined;
@@ -200,8 +201,7 @@ function compileGroups(tree: SessionTree, prefix: string): ActivityGroup[] {
       const prompt = redacted(thought.detail || thought.summary);
       const current = groups.at(-1);
       const repeated =
-        current?.prompt?.slice(0, PROMPT_KEY_CHARS) === prompt?.slice(0, PROMPT_KEY_CHARS) &&
-        (headedBySession || current?.actions.length === 0);
+        headedBySession && current?.prompt?.slice(0, PROMPT_KEY_CHARS) === prompt?.slice(0, PROMPT_KEY_CHARS);
       headedBySession = false;
       if (!repeated) groups.push({ ...(prompt ? { prompt } : {}), actions: [] });
       continue;
@@ -213,7 +213,7 @@ function compileGroups(tree: SessionTree, prefix: string): ActivityGroup[] {
       groups.push({ ...(prompt ? { prompt } : {}), actions: [] });
     }
 
-    const action = buildAction(item, `${prefix}${++count}`);
+    const action = buildAction(item, `${prefix}${++count}`, tree.session.parentSessionId);
     groups[groups.length - 1].actions.push(action);
 
     if (action.subagent) {

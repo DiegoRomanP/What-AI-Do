@@ -148,6 +148,22 @@ describe("compileActivity", () => {
     });
   });
 
+  test("shows a repeated request even when the first one had no actions", () => {
+    const prompt = { summary: "continúa", detail: "continúa", kind: "prompt" as const };
+    const tree = leaf(session("root"), [ev("root", 1, "thought", prompt), ev("root", 2, "thought", prompt)]);
+    expect(compileActivity(tree).groups.map((g) => g.prompt)).toEqual(["continúa", "continúa"]);
+  });
+
+  test("says what an Antigravity send_message carries and to whom", () => {
+    const send = (seq: number, Recipient: string) =>
+      ev("child", seq, "tool_call", { toolName: "send_message", args: { Recipient, Message: "All green" } });
+    const tree = leaf(session("child", { parentSessionId: "root" }), [send(1, "root"), send(2, "peer")]);
+    expect(actions(compileActivity(tree)).map((a) => a.sentence)).toEqual([
+      "Informó al agente que le delegó: «All green»",
+      "Envió un mensaje a otro agente: «All green»",
+    ]);
+  });
+
   test("uses the prompt event instead of the session prompt when it comes first", () => {
     const tree = leaf(session("root", { prompt: "otra cosa" }), [
       ev("root", 1, "thought", { summary: "hola", detail: "hola", kind: "prompt" }),
