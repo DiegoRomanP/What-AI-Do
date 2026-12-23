@@ -277,3 +277,20 @@ describe("compileActivity", () => {
     expect(actions(result).length).toBe(350);
   });
 });
+
+describe("running subagent before its run id is known", () => {
+  test("shows one delegate row holding the child actions", () => {
+    const tree = leaf(
+      session("root"),
+      [ev("root", 2, "subagent", { agentName: "Explore", task: "look", status: "running" }, { state: "running", toolCallId: "c1" })],
+      [
+        leaf(session("kid", { parentSessionId: "root", runId: "agent-1", agentType: "Explore", createdAt: 2500, status: "active" }), [
+          ev("kid", 3, "file_read", { path: "a.ts" }),
+        ]),
+      ],
+    );
+    const rows = actions(compileActivity(tree));
+    expect(rows.map((a) => a.number)).toEqual(["1"]);
+    expect(rows[0].subagent?.sessionId).toBe("kid");
+  });
+});

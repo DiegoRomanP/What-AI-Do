@@ -10,6 +10,7 @@ import {
   sanitizeUnknown,
   truncateThought,
 } from "../capture/redaction";
+import { compileActivity, harnessOf } from "../graph/activity";
 import { compileGraph } from "../graph/compiler";
 import { exportToExcalidraw } from "../graph/excalidraw";
 import type {
@@ -26,6 +27,8 @@ import type {
   ThoughtPayload,
   ToolCallPayload,
   TraceEventInput,
+  CompiledGraph,
+  SessionTree,
 } from "../graph/types";
 import { acceptsWorkspace, dbScope, packageRoot, projectId } from "../paths";
 import type { TraceBus } from "../store/bus";
@@ -81,6 +84,10 @@ const OAUTH_UNSUPPORTED_PREFIXES = [
   "/.well-known/oauth-authorization-server",
   "/.well-known/openid-configuration",
 ];
+
+function descendantsOf(tree: SessionTree): SessionTree[] {
+  return tree.children.flatMap((child) => [child, ...descendantsOf(child)]);
+}
 
 function isUnsupportedOAuthPath(pathname: string): boolean {
   if (pathname === "/register") return true;
@@ -593,6 +600,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
     }
   }
 
+  function compileSessionGraph(sessionId: string, layout: LayoutMode): CompiledGraph {
+    const root = store.getSessionTree(sessionId)!;
+    return compileGraph(root.session, root.events, layout, descendantsOf(root));
+  }
+
   function serveStatic(pathname: string): Response {
     const cleanPath = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
     let target = resolve(webDistDir, cleanPath);
@@ -702,7 +714,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
 
       // REST API: list or create sessions
       if (pathname === "/api/sessions" && req.method === "GET") {
-        return Response.json({ sessions: store.listSessions(100) });
+        const sessions = store.listSessions(100).map((session) => ({
+          ...session,
+          harness: store.listSessionSources(session.id).map(harnessOf).find(Boolean),
+        }));
+        return Response.json({ sessions });
       }
 
       // REST API: aggregated WAD process insights across the most recent sessions
@@ -945,12 +961,11 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           const layoutParam = url.searchParams.get("layout");
           const layout: LayoutMode =
             layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
-          const events = store.getSessionEvents(sessionId);
-          const children = store.listChildSessions(sessionId).map((child) => ({
-            session: child,
-            events: store.getSessionEvents(child.id),
-          }));
-          return Response.json(compileGraph(session, events, layout, children));
+          return Response.json(compileSessionGraph(sessionId, layout));
+        }
+
+        if (subRoute === "activity" && req.method === "GET") {
+          return Response.json(compileActivity(store.getSessionTree(sessionId)!));
         }
 
         if (subRoute === "children" && req.method === "GET") {
@@ -1033,12 +1048,7 @@ export function startHttpServer(options: HttpServerOptions): RunningHttpServer {
           const layoutParam = url.searchParams.get("layout");
           const layout: LayoutMode =
             layoutParam === "horizontal" || layoutParam === "vertical" ? layoutParam : "wrapped";
-          const children = store.listChildSessions(sessionId).map((child) => ({
-            session: child,
-            events: store.getSessionEvents(child.id),
-          }));
-          const graph = compileGraph(session, store.getSessionEvents(sessionId), layout, children);
-          const doc = exportToExcalidraw(graph);
+          const doc = exportToExcalidraw(compileSessionGraph(sessionId, layout));
           return new Response(JSON.stringify(doc, null, 2), {
             headers: {
               "content-type": "application/json; charset=utf-8",

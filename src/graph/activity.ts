@@ -63,6 +63,7 @@ function matchChildren(events: TraceEvent[], children: SessionTree[]): Map<strin
     (event, _, child) => Boolean(child.originToolCallId) && child.originToolCallId === event.toolCallId,
     (_, payload, child) => payload.childSessionId === child.id,
     (_, payload, child) => Boolean(payload.runId) && (payload.runId === child.id || payload.runId === child.runId),
+    (event, payload, child) => event.state === "running" && !payload.runId && payload.agentName === child.agentType,
   ];
   const spawns = events.filter((event) => event.type === "subagent");
   const matched = new Map<string, SessionTree>();

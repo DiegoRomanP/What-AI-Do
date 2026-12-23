@@ -15,6 +15,7 @@ import type {
   TraceEvent,
   TraceEventInput,
   TraceSession,
+  SessionTree,
 } from "../graph/types";
 import type {
   ProposalChange,
@@ -422,6 +423,25 @@ export class TraceStore {
       )
       .run(trimmed, Date.now(), sessionId);
     return Number(result.changes ?? 0) > 0;
+  }
+
+  getSessionTree(sessionId: string, seen = new Set<string>()): SessionTree | null {
+    const session = this.getSession(sessionId);
+    if (!session) return null;
+    seen.add(sessionId);
+    const children = this.listChildSessions(sessionId)
+      .filter((child) => !seen.has(child.id))
+      .flatMap((child) => this.getSessionTree(child.id, seen) ?? []);
+    return { session, events: this.getSessionEvents(sessionId), children };
+  }
+
+  listSessionSources(sessionId: string): EventSource[] {
+    return this.db
+      .query<{ source: EventSource }, [string]>(
+        "SELECT source FROM events WHERE session_id = ? GROUP BY source ORDER BY MIN(seq)",
+      )
+      .all(sessionId)
+      .map((row) => row.source);
   }
 
   listChildSessions(parentSessionId: string): TraceSession[] {
