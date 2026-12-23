@@ -1,5 +1,5 @@
 import { compileActivity, harnessOf } from "./activity";
-import { describeEvent, eventStatus, shortPath, truncateText } from "./describe";
+import { describeEvent, eventStatus, truncateText } from "./describe";
 import type {
   ActivityAction,
   ActivityCategory,

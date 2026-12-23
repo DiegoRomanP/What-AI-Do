@@ -100,7 +100,7 @@ export function truncateText(text: string, max: number): string {
   return `${single.slice(0, max - 1)}…`;
 }
 
-export function shortPath(path: string): string {
+function shortPath(path: string): string {
   const normalized = path.replace(/\\/g, "/");
   const parts = normalized.split("/").filter(Boolean);
   if (parts.length <= 2) return normalized || ".";
