@@ -230,7 +230,7 @@ function describeByType(event: TraceEvent): ActionDescription {
     }
     case "subagent": {
       const { agentName, task } = event.payload as SubagentPayload;
-      const who = !agentName || agentName === "subagent" ? "un subagente" : `«${clip(agentName, 40)}»`;
+      const who = !agentName || /^subagente?$/.test(agentName) ? "un subagente" : `«${clip(agentName, 40)}»`;
       const brief = clip(task, MAX_COMMAND_CHARS);
       return { category: "delegate", sentence: brief ? `Delegó en ${who}: ${brief}` : `Delegó en ${who}` };
     }
