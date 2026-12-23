@@ -37,7 +37,8 @@ All agent integrations implement `HarnessAdapter` (`src/harness/types.ts`), regi
 
 - `src/paths.ts` resolves storage in order: `WHAT_AI_DO_HOME` env override → `<projectRoot>/.what-ai-do/` (when `scope: "project"` or `.what-ai-do/{config.json,traces.db}` exists) → `~/.what-ai-do/`.
 - `setup --scope project` writes `<projectRoot>/.what-ai-do/config.json`, passes `--db <projectRoot>/.what-ai-do/traces.db` to every project MCP entry, installs `wad-improve`, `wad-review`, and `wad-doctor` skills, and writes zero files under `$HOME`. The generic harness gets a printed snippet without `--db`.
-- Project scope sets the database of the MCP server, not the destination of the hooks. Hooks post to `WHAT_AI_DO_URL`, and the server listening there stores the events in its own database (see "Capture path" in `ARCHITECTURE.md`).
+- `setup --scope project` also writes `serverUrl`: the `--url` value or a stable loopback port derived from the project root. Hooks, the Pi extension, and the OpenCode plugin post there unless `WHAT_AI_DO_URL` is set, and a project server rejects other projects (see "Capture path" in `ARCHITECTURE.md`).
+- The Antigravity normalizer reads the project from `workspacePaths`, the model from `modelName`, the action sentence from `toolSummary`, and subagents from `Subagents[]` or the flat form.
 - `detectHarness()` checks active harness env vars first, then project-local markers (`cwd`), and keeps user-home markers separate so `--scope project` never pulls in unrelated harnesses from `~/`.
 - Antigravity project hooks use top-level named key `"what-ai-do"` (`PreToolUse`/`PostToolUse` matcher-wrapped, `Stop` flat array). OpenCode plugins use `.opencode/plugins/` (plural). Codex hooks live exclusively in `.codex/hooks.json`.
 

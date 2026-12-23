@@ -1,11 +1,11 @@
 # Live Activity
 
-The viewer shows a tool call when it starts and updates the same node when it finishes. Storage rules are in "Event lifecycle" in `../backend/ARCHITECTURE.md`.
+The viewer shows a tool call when it starts and updates the same row and graph node when it finishes (see `ACTIVITY_VIEW.md`). Storage rules are in "Event lifecycle" in `../backend/ARCHITECTURE.md`.
 
 ## Node states
 
-- **Running:** amber border, the label `en ejecución`, and an elapsed-time counter. `main.ts` updates the counter in place while the graph has running nodes, without recompiling it. The pulse animation is disabled with `prefers-reduced-motion`.
-- **Interrupted:** the label `interrupted`. The turn or session ended before the result arrived.
+- **Running:** amber border, the label `en curso`, and an elapsed-time counter. `main.ts` updates the counter in place while the graph has running nodes, without recompiling it. The pulse animation is disabled with `prefers-reduced-motion`.
+- **Interrupted:** the label `interrumpida`. The turn or session ended before the result arrived.
 - **Finished:** the normal node, with its status and duration.
 
 The inspector shows the same states as badges. If an agent dies without sending its stop or session-end event, its nodes stay running until the session is closed.

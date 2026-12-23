@@ -15,15 +15,32 @@ diagnostics, and the WAD engine.
 ## Capture path
 
 `adapters/hook-cli.ts`, `adapters/pi-bridge.ts`, and `adapters/opencode-plugin.ts` post events to
-`POST /api/ingest` at `WHAT_AI_DO_URL` (default `http://127.0.0.1:4317`). They never open SQLite.
+`POST /api/ingest`. `resolveServerUrl` (`src/paths.ts`) picks the destination: `WHAT_AI_DO_URL`,
+then the project's loopback `serverUrl`, then `http://127.0.0.1:4317`. They never open SQLite.
 
 - Network errors and HTTP errors such as `401` are ignored so the agent is never interrupted.
   Events sent while no server is listening are lost; there is no on-disk queue.
-- The server writes to the database it opened at startup, whatever project the event came from.
-  `workspaceRoot` is stored with each session and is what separates projects in a shared database.
+- The server writes to the database it opened at startup, and `acceptsWorkspace` decides which
+  projects it takes: a project database takes only its own root (worktrees resolve to the main
+  repository), the user database takes projects without their own scope, and a custom `--db` path
+  takes everything. Foreign sessions and events get `409`. The stored root of a session wins over
+  the incoming one. `/health` reports the scope and, for a project, a hash of its root.
 - Adapters look for the token in `WHAT_AI_DO_TOKEN`, then in the `token` file of
   `WHAT_AI_DO_HOME`, `<projectRoot>/.what-ai-do/` (if that project has a config or database),
   and `~/.what-ai-do/`.
+
+## Subagent linking
+
+Each subagent is a session with a `parentSessionId`; no schema change was needed.
+
+- Antigravity: the `conversationId` returned to the parent is the child's `runId`.
+  `rootConversationId` is a provisional parent when the child arrives first.
+- Claude: `SubagentStart`/`SubagentStop` link one level, and the `runId` returned by a nested
+  spawn reassigns the right parent.
+- The result comes from `last_assistant_message` (Claude) or an idle `Stop` (Antigravity). A
+  session that receives more events becomes active again.
+- The user request (`UserPromptSubmit`, `lastUserInput`) is stored as a `thought` of kind
+  `prompt`, only when it changes.
 
 ## Event lifecycle
 
@@ -79,8 +96,9 @@ server's `TraceBus`. While at least one SSE client is connected, `src/store/exte
   `bearerTokenEnv: "WHAT_AI_DO_TOKEN"` rather than embedding secrets.
 - `setup` delegates to each `HarnessAdapter` (see `PROVIDERS.md`) and never writes tokens.
 - The older `install <pi|claude|opencode|all>` command uses `installForPlatform`. `install claude`
-  writes `WHAT_AI_DO_TOKEN` in plain text into the hook command when `--token` or that variable
-  is set. `installForPlatform("pi", opts)` supports:
+  stores `--token` or `WHAT_AI_DO_TOKEN` in `~/.what-ai-do/token` (`0600`), never in
+  `settings.json`, replaces outdated hook commands, and embeds `WHAT_AI_DO_URL` only when it is not
+  the default, so the project's `serverUrl` still applies. `installForPlatform("pi", opts)` supports:
   - `--mcp` and `--transport stdio|http`
   - `stdio`: writes/merges `.pi/mcp.json` (project scope) or `~/.pi/agent/mcp.json` with
     `{"command":"bun","args":["run","<abs>/src/cli.ts","--stdio"]}`.
@@ -106,7 +124,8 @@ server's `TraceBus`. While at least one SSE client is connected, `src/store/exte
 ## MCP tools (19 total)
 
 Capture/session tools: `start_session`, `log_thought`, `log_explore`, `log_file_read`,
-`log_file_edit`, `log_tool_call`, `log_command`, `end_session`, `get_session_graph` (strictly read-only).
+`log_file_edit`, `log_tool_call`, `log_command`, `end_session`, `get_session_graph` (strictly read-only,
+one session without subagent nodes).
 
 Deletion tools (trace DB only): `delete_event`, `delete_session`,
 `delete_all_sessions` (requires `confirm: true`).
@@ -135,9 +154,10 @@ All routes except `/health` require the token when the server has one.
 | Route | Purpose |
 | --- | --- |
 | `GET /health` | Status, `authRequired`, and session count |
-| `GET /api/sessions`, `POST /api/sessions` | List the latest 100 sessions, or create one |
+| `GET /api/sessions`, `POST /api/sessions` | List the latest 100 sessions (with `harness`), or create one |
 | `POST /api/ingest` | Receive an event from an adapter; creates the session if needed |
-| `GET /api/sessions/:id/graph?layout=` | Compiled graph (`wrapped`, `horizontal`, or `vertical`) |
+| `GET /api/sessions/:id/activity` | Numbered activity tree with every subagent level |
+| `GET /api/sessions/:id/graph?layout=` | Compiled graph (`wrapped`, `horizontal`, or `vertical`) with every subagent level |
 | `GET /api/sessions/:id/events`, `GET /api/sessions/:id/events/:eventId` | Stored events |
 | `GET /api/sessions/:id/children` | Subagent sessions |
 | `GET /api/sessions/:id/export.excalidraw` | Excalidraw file |
