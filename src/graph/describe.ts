@@ -17,7 +17,7 @@ import type {
 interface CommandRule {
   pattern: RegExp;
   category: ActivityCategory;
-  sentence?: string;
+  sentence?: string | ((segment: string) => string);
 }
 
 interface SegmentMatch {
@@ -31,7 +31,7 @@ const MAX_TEXT_CHARS = 120;
 const CATEGORY_RANK: ActivityCategory[] = ["verify", "edit", "run", "explore"];
 const SCRIPT_RUNNER = String.raw`(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?`;
 
-function rule(category: ActivityCategory, sentence: string | undefined, ...alternatives: string[]): CommandRule {
+function rule(category: ActivityCategory, sentence: CommandRule["sentence"], ...alternatives: string[]): CommandRule {
   return { category, sentence, pattern: new RegExp(`^(?:${alternatives.join("|")})(?![\\w-])`) };
 }
 
@@ -70,8 +70,8 @@ const COMMAND_RULES: CommandRule[] = [
   rule("explore", "Consultó el estado de git", String.raw`git\s+status`),
   rule("explore", "Revisó los cambios con git", String.raw`git\s+diff`),
   rule("explore", "Consultó el historial de git", String.raw`git\s+(?:log|show|blame)`),
-  rule("explore", "Buscó", String.raw`grep|rg|ag|git\s+grep`),
-  rule("edit", undefined, String.raw`(?:sed|perl)\s(?:.*\s)?-[a-zA-Z]*i[^\s]*|tee|apply_patch`),
+  rule("explore", searchSentence, String.raw`grep|rg|ag|git\s+grep`),
+  rule("edit", undefined, String.raw`(?:sed|perl)\s(?:.*\s)?(?:-[a-zA-Z]*i|--in-place)[^\s]*|tee|apply_patch`),
   rule("run", undefined, String.raw`find\s.*(?:-delete|-exec(?:dir)?\s+(?:rm|mv|sed))`),
   rule("explore", "Buscó archivos", String.raw`find|fd`),
   rule(
@@ -83,13 +83,14 @@ const COMMAND_RULES: CommandRule[] = [
   ),
 ];
 
-const HEREDOC = /<<-?[ \t]*(["']?)(\w+)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2(?=\n|$)|$)/g;
+const HEREDOC = /(?<!<)<<(?!<)-?[ \t]*(["']?)(\w+)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2(?=\n|$)|$)/g;
 const SHELL_TOKEN = /"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[\s\S]|&&|\|\||[^"'\\;|&\n]+|[\s\S]/g;
 const SEPARATORS = new Set(["&&", "||", ";", "|", "\n"]);
 const ASSIGNMENTS = /^(?:[A-Za-z_]\w*=(?!\$\()(?:"[^"]*"|'[^']*'|\S*)(?:\s+|$))+/;
 const WRAPPER =
   /^(?:[({!]\s*|[A-Za-z_]\w*=\$\(|(?:sudo|nohup|time|env|command|exec|nice|do|then|else|if|while|npx|bunx|xargs|uv run|poetry run|timeout(?:\s+-\S+)*\s+\d\S*)(?:\s+-\S+)*\s+)/;
-const NOISE = /^(?:(?:cd|pushd|popd|export|set|source|\.|echo|printf|true|sleep|for|done|fi|esac|wait)(?:\s|$)|[)}]|$)/;
+const NOISE =
+  /^(?:(?:cd|pushd|popd|export|set|source|\.|echo|printf|true|sleep|for|done|fi|esac|wait)(?:\s|$)|test\s+-|\[|[)}]|$)/;
 const GIT_OPTIONS = /^git(?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))+/;
 const FILE_REDIRECT = /(?:^|[^0-9&>=-])>>?(?!&)\s*(?!\/dev\/null)[^\s&>]/;
 
@@ -142,11 +143,8 @@ function matchSegment(segment: string): SegmentMatch | null {
   const found = COMMAND_RULES[priority];
   if (!found) return { category: "run", priority: COMMAND_RULES.length };
   if (found.category === "explore" && writesFile) return { category: "edit", priority };
-  return {
-    category: found.category,
-    priority,
-    sentence: found.sentence === "Buscó" ? searchSentence(segment) : found.sentence,
-  };
+  const sentence = typeof found.sentence === "function" ? found.sentence(segment) : found.sentence;
+  return { category: found.category, priority, sentence };
 }
 
 function describeCommand(command: string): ActionDescription {

@@ -61,6 +61,9 @@ describe("describeEvent", () => {
     ["cat > notes.txt <<'EOF'\nbun test\nEOF", "edit", "$ cat > notes.txt"],
     ["bun run src/cli.ts serve", "run", "$ bun run src/cli.ts serve"],
     ["grep foo a.txt && rm a.txt", "run", "$ grep foo a.txt && rm a.txt"],
+    ["sed --in-place s/a/b/ src/a.ts", "edit", "$ sed --in-place s/a/b/ src/a.ts"],
+    ['cat <<< "hola"\nbun test', "verify", "Ejecutó los tests"],
+    ["test -f a.txt && [ -d src ] && cat a.txt", "explore", "$ cat a.txt"],
   ])("classifies %j by what it does", (text, category, sentence) => {
     expect(command(text)).toEqual({ category: category as never, sentence });
   });
