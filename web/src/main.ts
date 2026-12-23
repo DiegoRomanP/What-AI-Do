@@ -417,7 +417,7 @@ function deleteCurrentEvent(): void {
     title: "¿Eliminar esta interacción?",
     description:
       "Se quitará esta interacción registrada de la traza. No se puede deshacer.",
-    detail: `${position}#${target.number} · ${target.sentence}`,
+    detail: `${position}${target.number ? `#${target.number} · ` : ""}${target.sentence}`,
     confirmLabel: "Eliminar interacción",
     busyLabel: "Eliminando…",
     onConfirm: async () => {

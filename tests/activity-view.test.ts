@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { compileActivity } from "../src/graph/activity";
 import type { ActivityAction, CompiledGraph, GraphNode, SessionTree, TraceEvent } from "../src/graph/types";
 import { branchFilter, formatDuration, groupRows, matchesFilter, statusLabel } from "../web/src/activity";
-import { visibleGraph } from "../web/src/canvas";
+import { nodeLabel, visibleGraph } from "../web/src/canvas";
 import { targetFromNode } from "../web/src/inspector";
 import { harnessName, harnessLogoUrl } from "../web/src/harnessLogo";
 
@@ -148,6 +148,14 @@ describe("inspector target from the graph", () => {
     const subagent = { name: "a", task: "Revisar", result: "Listo", status: "completed" as const, updatedAt: 1, groups: [] };
     expect(targetFromNode(node, "root", action("1", { subagent })).subagent).toBe(subagent);
     expect(targetFromNode(node, "root", action("1")).subagent).toBeUndefined();
+  });
+
+  test("gives a request node no action number", () => {
+    const request: GraphNode = { ...node, type: "thought" };
+    expect(nodeLabel(request)).toBe("Petición");
+    expect(targetFromNode(request, "root").number).toBe("");
+    expect(nodeLabel({ ...node, number: "3", category: "edit" })).toBe("3 · Editar");
+    expect(nodeLabel({ ...node, type: "session_start" })).toBe("inicio");
   });
 });
 

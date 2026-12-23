@@ -15,6 +15,12 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const COLLAPSED_BRANCH_HEIGHT = 52;
 const COLLAPSED_BRANCH_WIDTH = 420;
 
+export function nodeLabel(node: GraphNode): string {
+  if (node.type === "session_start") return "inicio";
+  if (node.type === "session_end") return "fin";
+  return node.number ? `${node.number} · ${CATEGORY_LABEL[node.category ?? "other"]}` : "Petición";
+}
+
 export function visibleGraph(graph: CompiledGraph, collapsed: ReadonlySet<string>) {
   const hiddenNodeIds = new Set<string>();
   const shifts = new Map<string, number>();
@@ -711,7 +717,7 @@ export class GraphCanvas {
         ...(node.state ? { "data-node-state": node.state } : {}),
         role: "button",
         tabindex: "0",
-        "aria-label": `Acción ${node.number ?? node.stepNumber}: ${node.title}${isRunning ? " (en curso)" : isInterrupted ? " (interrumpida)" : ""}`,
+        "aria-label": `${node.number ? `Acción ${node.number}` : nodeLabel(node)}: ${node.title}${isRunning ? " (en curso)" : isInterrupted ? " (interrumpida)" : ""}`,
       });
 
       const hitGroup = createSvgEl("g", { class: "node-hit" });
@@ -772,11 +778,7 @@ export class GraphCanvas {
         class: "node-step-label",
         "text-anchor": isBoundary ? "middle" : "start",
       });
-      stepText.textContent = isBoundary
-        ? node.type === "session_start"
-          ? "inicio"
-          : "fin"
-        : `${node.number ?? node.stepNumber} · ${CATEGORY_LABEL[node.category ?? "other"]}`;
+      stepText.textContent = nodeLabel(node);
       if (!isBoundary) hitGroup.appendChild(logoImage(node.harness, node.x + 13, node.y + 12));
       hitGroup.appendChild(stepText);
 

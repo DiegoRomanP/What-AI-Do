@@ -54,7 +54,7 @@ export interface InspectorTarget {
 export function targetFromNode(node: GraphNode, rootSessionId: string, action?: ActivityAction): InspectorTarget {
   return {
     subagent: action?.subagent,
-    number: node.number ?? String(node.stepNumber),
+    number: node.number ?? "",
     sessionId: node.sessionId ?? rootSessionId,
     eventIds: node.eventIds,
     primaryEventId: node.primaryEventId,
@@ -148,7 +148,7 @@ export class InspectorDrawer {
     const harness = badge(harnessName(target.harness), "harness-badge");
     harness.prepend(harnessLogo(target.harness));
     this.badgesEl.replaceChildren(
-      badge(`#${target.number}`),
+      ...(target.number ? [badge(`#${target.number}`)] : []),
       harness,
       ...(target.category ? [badge(CATEGORY_LABEL[target.category])] : []),
       ...(target.status !== "ok" ? [badge(STATUS_TEXT[target.status], `status-${target.status}`)] : []),
