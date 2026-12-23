@@ -119,8 +119,22 @@ function baseElement(
 
 function nodeLabel(node: GraphNode): string {
   const badge = node.badgeCount > 1 ? ` (×${node.badgeCount})` : "";
-  const header = `#${node.stepNumber} ${node.title}${badge}`;
+  const prefix = node.number ? `#${node.number} ` : "";
+  const header = wrapText(`${prefix}${node.title}${badge}`);
   return node.subtitle ? `${header}\n${node.subtitle}` : header;
+}
+
+function wrapText(text: string, width = 28, maxLines = 3): string {
+  const lines = [""];
+  for (const word of text.split(" ")) {
+    const line = lines[lines.length - 1];
+    if (!line) lines[lines.length - 1] = word;
+    else if (line.length + word.length < width) lines[lines.length - 1] = `${line} ${word}`;
+    else lines.push(word);
+  }
+  const shown = lines.slice(0, maxLines).map((line) => (line.length > width ? `${line.slice(0, width - 1)}…` : line));
+  if (lines.length > maxLines) shown[maxLines - 1] = `${shown[maxLines - 1].slice(0, width - 1)}…`;
+  return shown.join("\n");
 }
 
 export function exportToExcalidraw(graph: CompiledGraph): ExcalidrawDocument {
