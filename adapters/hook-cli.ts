@@ -434,7 +434,7 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
 
   if (tool.kind === "subagent") {
     const runIds = outcome?.runIds ?? [];
-    const resultText = runIds.length > 0 ? "" : fallbackText;
+    const resultText = runIds.some((id) => fallbackText.includes(id)) ? "" : fallbackText;
     for (const [index, spec] of (tool.subagents ?? [tool.args]).entries()) {
       const info = extractSubagentSpawnInfo(spec, resultText, status === "error");
       const task =

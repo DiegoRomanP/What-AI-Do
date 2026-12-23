@@ -170,8 +170,11 @@ export function normalizeClaudeHook(raw: unknown): NormalizedHook | null {
         eventName === "PostToolUseFailure"
           ? extractText(obj.error ?? obj.tool_response)
           : extractText(obj.tool_response);
+      const childId =
+        result.tool.kind === "subagent" && responseObj ? pickString(responseObj, ["agentId"]) : undefined;
       result.outcome = {
         status: isFailure || (exitCode !== undefined && exitCode !== 0) ? "error" : "ok",
+        ...(childId ? { runIds: [childId] } : {}),
         ...(exitCode !== undefined ? { exitCode } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
         ...(text !== undefined ? { text } : {}),

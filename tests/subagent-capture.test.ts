@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { handleHookPayload, type HookPayload } from "../adapters/hook-cli";
 import { handleOpencodeSessionEvent, handleOpencodeToolAfter } from "../adapters/opencode-plugin";
+import { compileActivity } from "../src/graph/activity";
 import type { ProviderId } from "../src/providers/types";
 import { normalizeAntigravityHook } from "../src/providers/antigravity/normalize";
 import { startHttpServer } from "../src/server/http";
@@ -573,6 +574,48 @@ describe("antigravity subagents end to end", () => {
         ["Reviewer", "Review UI", CHILD_A],
         ["Tester", "Run tests", CHILD_B],
         ["Explorer", "Map repo", nested],
+      ]);
+    });
+  });
+
+  test("parallel Claude Agent calls render as one delegation each, with its subagent", async () => {
+    await withCapture(async ({ dir, store, claude }) => {
+      const base = { session_id: "par", cwd: dir };
+      const call = (event: string, tool: string, description: string, extra: Record<string, unknown> = {}) => ({
+        ...base,
+        hook_event_name: event,
+        tool_name: "Agent",
+        tool_use_id: tool,
+        tool_input: { description, prompt: `${description} a fondo`, subagent_type: "general-purpose" },
+        ...extra,
+      });
+      const sub = (event: string, agentId: string, extra: Record<string, unknown> = {}) => ({
+        ...base,
+        hook_event_name: event,
+        agent_id: agentId,
+        agent_type: "general-purpose",
+        ...extra,
+      });
+      const done = (agentId: string, text: string) => ({
+        tool_response: { status: "completed", agentId, content: [{ type: "text", text }] },
+      });
+
+      await claude(call("PreToolUse", "tu-1", "Revisar src"));
+      await claude(sub("SubagentStart", "a111"));
+      await claude(call("PreToolUse", "tu-2", "Revisar docs"));
+      await claude(sub("SubagentStart", "a222"));
+      await Bun.sleep(5);
+      await claude(sub("SubagentStop", "a111", { last_assistant_message: "Exporta add" }));
+      await claude(call("PostToolUse", "tu-1", "Revisar src", done("a111", "Exporta add")));
+      await claude(sub("SubagentStop", "a222", { last_assistant_message: "Es una demo" }));
+      await claude(call("PostToolUse", "tu-2", "Revisar docs", done("a222", "Es una demo")));
+
+      const actions = compileActivity(store.getSessionTree("par")!).groups.flatMap((g) => g.actions);
+      expect(
+        actions.map((a) => [a.number, a.sentence, a.subagent?.sessionId, a.subagent?.result, a.parallelWith]),
+      ).toEqual([
+        ["1", "Revisar src", "par::a111", "Exporta add", ["2"]],
+        ["2", "Revisar docs", "par::a222", "Es una demo", ["1"]],
       ]);
     });
   });
