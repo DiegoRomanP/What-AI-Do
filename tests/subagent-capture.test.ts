@@ -620,6 +620,22 @@ describe("antigravity subagents end to end", () => {
     });
   });
 
+  test("a Claude task notification is not recorded as a user request", async () => {
+    await withCapture(async ({ dir, store, claude }) => {
+      const prompt = (text: string) => ({
+        session_id: "note",
+        cwd: dir,
+        hook_event_name: "UserPromptSubmit",
+        prompt: text,
+      });
+      await claude(prompt("Revisa el proyecto"));
+      await claude(prompt("<task-notification>\n<task-id>a111</task-id>\n<status>completed</status>"));
+
+      const tree = compileActivity(store.getSessionTree("note")!);
+      expect(tree.groups.map((group) => group.prompt)).toEqual(["Revisa el proyecto"]);
+    });
+  });
+
   test("a nested Claude subagent hangs from its spawner", async () => {
     await withCapture(async ({ dir, store, claude }) => {
       const hook = (event: string, agentId: string, extra: Record<string, unknown> = {}) => ({

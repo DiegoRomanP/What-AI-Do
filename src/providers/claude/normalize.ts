@@ -125,7 +125,7 @@ export function normalizeClaudeHook(raw: unknown): NormalizedHook | null {
 
   if (phase === "prompt") {
     const prompt = pickString(obj, ["prompt", "user_prompt", "lastUserInput"]);
-    if (!prompt) return null;
+    if (!prompt || prompt.startsWith("<task-notification>")) return null;
     result.prompt = prompt;
     return result;
   }
