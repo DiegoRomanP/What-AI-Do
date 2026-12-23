@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import type { EventSource } from "../../graph/types";
 import { SERVER_NAME, cliEntryPath } from "../../infra/fs";
 import { inspectJsonMcp, installShimFile, mergeMcpJsonFile } from "../../infra/codecs";
 import { scanForHardcodedSecrets } from "../../infra/secrets";
@@ -365,7 +364,7 @@ function verifyPi(ctx: VerificationContext): VerificationCheck[] {
 export const piAdapter: HarnessAdapter = {
   id: "pi",
   concrete: true,
-  eventSources: ["pi-extension" as EventSource, "pi-bridge", "pi-bridge-child"],
+  eventSources: ["pi-extension", "pi-bridge", "pi-bridge-child"],
   envMarkers: ["PI_SESSION_ID", "PI_CODING_AGENT", "PI_PROVIDER"],
   projectMarkers: [".pi"],
   userMarkers: [".pi"],

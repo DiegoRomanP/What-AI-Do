@@ -1,4 +1,3 @@
-import type { EventSource } from "../graph/types";
 import type {
   InstallAction,
   InstallContext,
@@ -43,7 +42,7 @@ export type HarnessVerifyContext = VerificationContext;
 export interface HarnessAdapter {
   id: HarnessId;
   concrete: boolean;
-  eventSources: readonly EventSource[];
+  eventSources: readonly string[];
   envMarkers: readonly string[];
   projectMarkers: readonly string[];
   userMarkers: readonly string[];
