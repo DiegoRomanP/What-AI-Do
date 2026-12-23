@@ -61,6 +61,10 @@ export function matchesFilter(action: ActivityAction, filter: ActivityFilter): b
   return flattenActions(action.subagent?.groups ?? []).some((child) => child.category === filter);
 }
 
+export function branchFilter(action: ActivityAction, filter: ActivityFilter): ActivityFilter {
+  return action.category === filter ? "all" : filter;
+}
+
 function clusterSentence(actions: ActivityAction[]): string {
   const paths = actions.flatMap((action) => action.path ?? []);
   if (paths.length < actions.length) return `Exploró el proyecto: ${actions.length} acciones`;
@@ -175,7 +179,7 @@ export class ActivityView {
     if (actions.length === 0 && (this.filter !== "all" || !group.prompt)) return null;
     const section = el("section", "activity-group");
     if (group.prompt) section.append(this.renderPrompt(group.prompt));
-    section.append(this.renderList(actions));
+    section.append(this.renderList(actions, this.filter));
     return section;
   }
 
@@ -194,11 +198,11 @@ export class ActivityView {
     return heading;
   }
 
-  private renderList(actions: ActivityAction[]): HTMLOListElement {
+  private renderList(actions: ActivityAction[], filter: ActivityFilter): HTMLOListElement {
     const list = el("ol", "activity-list");
     list.append(
       ...groupRows(actions).map((row) =>
-        row.kind === "action" ? this.renderAction(row.action) : this.renderCluster(row),
+        row.kind === "action" ? this.renderAction(row.action, filter) : this.renderCluster(row, filter),
       ),
     );
     return list;
@@ -218,7 +222,7 @@ export class ActivityView {
     return toggle;
   }
 
-  private renderCluster(row: Extract<ActivityRow, { kind: "cluster" }>): HTMLLIElement {
+  private renderCluster(row: Extract<ActivityRow, { kind: "cluster" }>, filter: ActivityFilter): HTMLLIElement {
     const key = `cluster:${actionKey(row.actions[0])}`;
     const holdsSelection = row.actions.some((action) => actionKey(action) === this.selected);
     const open = this.toggled.get(key) ?? holdsSelection;
@@ -238,13 +242,13 @@ export class ActivityView {
     if (open) {
       const list = el("ol", "activity-list activity-branch");
       list.id = branchId;
-      list.append(...row.actions.map((action) => this.renderAction(action)));
+      list.append(...row.actions.map((action) => this.renderAction(action, filter)));
       item.append(list);
     }
     return item;
   }
 
-  private renderAction(action: ActivityAction): HTMLLIElement {
+  private renderAction(action: ActivityAction, filter: ActivityFilter): HTMLLIElement {
     const key = actionKey(action);
     const item = el("li", "activity-item");
     const line = el("div", `activity-row is-${action.status}${key === this.selected ? " selected" : ""}`);
@@ -270,24 +274,24 @@ export class ActivityView {
     item.append(line);
 
     if (action.subagent) {
-      const ownMatch = this.filter === "all" || action.category === this.filter;
-      const open = this.toggled.get(key) ?? !ownMatch;
+      const inner = branchFilter(action, filter);
+      const open = this.toggled.get(key) ?? inner !== "all";
       const branchId = `activity-branch-${++this.branchSeq}`;
       const label = `Acciones del subagente ${action.subagent.name} (${action.number})`;
       line.append(this.renderToggle(key, open, label, branchId));
-      if (open) item.append(this.renderBranch(action.subagent, branchId));
+      if (open) item.append(this.renderBranch(action.subagent, branchId, inner));
     }
     return item;
   }
 
-  private renderBranch(subagent: ActivitySubagent, id: string): HTMLElement {
+  private renderBranch(subagent: ActivitySubagent, id: string, filter: ActivityFilter): HTMLElement {
     const branch = el("div", "activity-branch");
     branch.id = id;
     if (subagent.task) branch.append(el("p", "activity-note", `Encargo: ${subagent.task}`));
     const actions = subagent.groups
       .flatMap((group) => group.actions)
-      .filter((action) => matchesFilter(action, this.filter));
-    if (actions.length) branch.append(this.renderList(actions));
+      .filter((action) => matchesFilter(action, filter));
+    if (actions.length) branch.append(this.renderList(actions, filter));
     else branch.append(el("p", "activity-note", "Sin acciones registradas."));
     if (subagent.result) branch.append(el("p", "activity-note", `Resultado: ${subagent.result}`));
     return branch;

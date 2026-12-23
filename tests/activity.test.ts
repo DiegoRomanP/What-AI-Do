@@ -103,6 +103,17 @@ describe("compileActivity", () => {
     expect(second.subagent!.sessionId).toBe("b");
   });
 
+  test("shows how long a subagent worked when its launch returned early", () => {
+    const tree = leaf(
+      session("root"),
+      [ev("root", 1, "subagent", { agentName: "a", task: "", status: "ok" }, { timestamp: 1000, durationMs: 5, toolCallId: "c" })],
+      [
+        leaf(session("a", { parentSessionId: "root", originToolCallId: "c", createdAt: 1000, updatedAt: 61000 }), []),
+      ],
+    );
+    expect(actions(compileActivity(tree))[0].durationMs).toBe(60000);
+  });
+
   test("does not mark sequential subagents as parallel", () => {
     const tree = leaf(session("root"), [
       ev("root", 1, "subagent", { agentName: "a", task: "", status: "ok" }, { timestamp: 1000, durationMs: 1000 }),

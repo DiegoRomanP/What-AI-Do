@@ -220,6 +220,7 @@ function compileGroups(tree: SessionTree, prefix: string): ActivityGroup[] {
       const session = child?.session;
       const start = Math.min(event.timestamp, session?.createdAt ?? event.timestamp);
       const end = session ? (session.endedAt ?? session.updatedAt) : start + (event.durationMs ?? 0);
+      if (session) action.durationMs = Math.max(action.durationMs ?? 0, end - start);
       spans.push({ action, start, end });
     }
   }

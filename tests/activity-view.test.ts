@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { compileActivity } from "../src/graph/activity";
 import type { ActivityAction, SessionTree, TraceEvent } from "../src/graph/types";
-import { formatDuration, groupRows, matchesFilter, statusLabel } from "../web/src/activity";
+import { branchFilter, formatDuration, groupRows, matchesFilter, statusLabel } from "../web/src/activity";
 import { harnessName, harnessLogoUrl } from "../web/src/harnessLogo";
 
 function action(number: string, extra: Partial<ActivityAction> = {}): ActivityAction {
@@ -19,6 +19,12 @@ function action(number: string, extra: Partial<ActivityAction> = {}): ActivityAc
 }
 
 describe("activity rows", () => {
+  test("shows everything inside a subagent that matches the filter itself", () => {
+    expect(branchFilter(action("1", { category: "delegate" }), "delegate")).toBe("all");
+    expect(branchFilter(action("1", { category: "delegate" }), "edit")).toBe("edit");
+    expect(branchFilter(action("1", { category: "delegate" }), "all")).toBe("all");
+  });
+
   test("groups three or more consecutive reads keeping their numbers", () => {
     const rows = groupRows([
       action("1", { category: "edit" }),
