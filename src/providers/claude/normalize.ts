@@ -1,3 +1,4 @@
+import { truncateThought } from "../../capture/redaction";
 import type { HookPhase, NormalizedHook, NormalizedToolKind } from "../types";
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -130,7 +131,11 @@ export function normalizeClaudeHook(raw: unknown): NormalizedHook | null {
   }
 
   if (phase === "session_end" || phase === "subagent_stop") {
-    const reason = pickString(obj, ["reason", "summary"]);
+    const finalMessage =
+      phase === "subagent_stop" ? pickString(obj, ["last_assistant_message"]) : undefined;
+    const reason = finalMessage
+      ? truncateThought(finalMessage).detail
+      : pickString(obj, ["reason", "summary"]);
     result.outcome = {
       status: "ok",
       ...(reason ? { text: reason } : {}),

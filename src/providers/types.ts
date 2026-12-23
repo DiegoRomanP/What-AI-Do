@@ -20,17 +20,20 @@ export interface NormalizedHook {
   sessionId: string;
   parentSessionId?: string;
   cwd: string;
+  projectDir?: string;
   callId?: string;
   tool?: {
     kind: NormalizedToolKind;
     name: string;
     args: Record<string, unknown>;
+    subagents?: Array<Record<string, unknown>>;
   };
   outcome?: {
     status: "ok" | "error";
     exitCode?: number;
     durationMs?: number;
     text?: string;
+    runIds?: string[];
   };
   prompt?: string;
   model?: string;

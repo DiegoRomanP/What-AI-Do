@@ -10,6 +10,8 @@ import type {
   SessionEndPayload,
   SessionStartPayload,
   SessionStatus,
+  SubagentPayload,
+  ThoughtPayload,
   TraceEvent,
   TraceEventInput,
   TraceSession,
@@ -99,6 +101,17 @@ export interface CreateSessionInput {
   runId?: string;
   agentType?: string;
   originToolCallId?: string;
+}
+
+interface ChildRef {
+  id: string;
+  runId?: string;
+  parentSessionId?: string;
+}
+
+interface SpawnRef {
+  sessionId: string;
+  toolCallId?: string;
 }
 
 const HASH_DEDUPE_WINDOW_MS = 2_000;
@@ -281,12 +294,12 @@ export class TraceStore {
       prompt: input.prompt,
     };
 
-    const originToolCallId =
-      input.originToolCallId ??
-      (input.parentSessionId && input.runId
-        ? this.findSubagentToolCallId(input.parentSessionId, input.runId)
-        : undefined) ??
-      null;
+    const spawn = this.findSpawn({
+      id,
+      runId: input.runId,
+      parentSessionId: input.parentSessionId,
+    });
+    const originToolCallId = input.originToolCallId ?? spawn?.toolCallId ?? null;
 
     const tx = this.db.transaction(() => {
       this.db
@@ -306,7 +319,7 @@ export class TraceStore {
           input.prompt ?? null,
           now,
           now,
-          input.parentSessionId ?? null,
+          spawn?.sessionId ?? input.parentSessionId ?? null,
           input.runId ?? null,
           input.agentType ?? null,
           originToolCallId,
@@ -420,26 +433,82 @@ export class TraceStore {
     return rows.map((row) => this.mapSession(row));
   }
 
-  /**
-   * Find the toolCallId of the parent `subagent` event that spawned a child run.
-   * The parent bridge may emit the spawn result before or after the child registers.
-   */
-  findSubagentToolCallId(parentSessionId: string, runId: string): string | undefined {
-    if (!runId) return undefined;
-    const rows = this.db
-      .query<EventRow, [string]>(
-        "SELECT * FROM events WHERE session_id = ? AND type = 'subagent' AND tool_call_id IS NOT NULL ORDER BY seq DESC",
-      )
-      .all(parentSessionId);
-    for (const row of rows) {
-      try {
-        const payload = JSON.parse(row.payload_json) as { runId?: string };
-        if (payload.runId === runId && row.tool_call_id) return row.tool_call_id;
-      } catch {
-        // ignore malformed historical payloads
-      }
+  private lineage(sessionId: string): string[] {
+    const chain: string[] = [];
+    let current: string | undefined = sessionId;
+    while (current && !chain.includes(current)) {
+      chain.push(current);
+      current = this.getSession(current)?.parentSessionId;
     }
-    return undefined;
+    return chain;
+  }
+
+  private spawns(spawnerId: string, runId: string, child: ChildRef): boolean {
+    const chain = this.lineage(spawnerId);
+    if (chain.includes(child.id)) return false;
+    if (child.id === runId || child.id === `${chain[chain.length - 1]}::${runId}`) return true;
+    return (
+      child.runId === runId &&
+      child.parentSessionId !== undefined &&
+      chain.includes(child.parentSessionId)
+    );
+  }
+
+  private findSpawn(child: ChildRef): SpawnRef | undefined {
+    const scopedId = child.id.includes("::") ? child.id.slice(child.id.lastIndexOf("::") + 2) : null;
+    const rows = this.db
+      .query<EventRow & { run_id: string }, [string, string | null, string | null]>(
+        `SELECT *, json_extract(payload_json, '$.runId') AS run_id FROM events
+         WHERE type = 'subagent' AND json_valid(payload_json)
+           AND json_extract(payload_json, '$.runId') IN (?, ?, ?)
+         ORDER BY rowid DESC`,
+      )
+      .all(child.id, scopedId, child.runId ?? null);
+    const row = rows.find((candidate) => this.spawns(candidate.session_id, candidate.run_id, child));
+    return row
+      ? { sessionId: row.session_id, toolCallId: row.tool_call_id ?? undefined }
+      : undefined;
+  }
+
+  private adoptChildren(spawnerId: string, runId: string, toolCallId: string | undefined): void {
+    const rows = this.db
+      .query<SessionRow, [string, string, string]>(
+        "SELECT * FROM sessions WHERE id = ? OR run_id = ? OR id LIKE '%::' || ?",
+      )
+      .all(runId, runId, runId);
+    for (const row of rows) {
+      if (!this.spawns(spawnerId, runId, this.mapSession(row))) continue;
+      this.db
+        .query(
+          `UPDATE sessions SET
+             origin_tool_call_id = CASE WHEN parent_session_id IS ?1
+               THEN COALESCE(origin_tool_call_id, ?2) ELSE ?2 END,
+             parent_session_id = ?1
+           WHERE id = ?3`,
+        )
+        .run(spawnerId, toolCallId ?? null, row.id);
+    }
+  }
+
+  private reactivate(sessionId: string, timestamp: number): void {
+    this.db
+      .query(
+        `UPDATE sessions SET status = 'active', ended_at = NULL
+         WHERE id = ? AND ended_at IS NOT NULL AND ended_at <= ?`,
+      )
+      .run(sessionId, timestamp);
+  }
+
+  private findLastPrompt(sessionId: string): TraceEvent | undefined {
+    const row = this.db
+      .query<EventRow, [string]>(
+        `SELECT * FROM events
+         WHERE session_id = ? AND type = 'thought' AND json_valid(payload_json)
+           AND json_extract(payload_json, '$.kind') = 'prompt'
+         ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(sessionId);
+    return row ? this.mapEvent(row) : undefined;
   }
 
   /** Attach a child session to its spawning tool call once the parent result is known. */
@@ -462,6 +531,14 @@ export class TraceStore {
 
     const timestamp = input.timestamp ?? Date.now();
     const isRunning = input.state === "running";
+
+    if (input.type === "thought") {
+      const { kind, detail } = input.payload as ThoughtPayload;
+      const last = kind === "prompt" ? this.findLastPrompt(sessionId) : undefined;
+      if (last && (last.payload as ThoughtPayload).detail === detail) {
+        return last as TraceEvent<T>;
+      }
+    }
 
     let contentHash: string | null = null;
     if (input.type === "file_edit" && !isRunning) {
@@ -572,16 +649,11 @@ export class TraceStore {
               )
               .run(timestamp, filesEditedDelta, addDelta, delDelta, sessionId);
 
+            if (input.type !== "session_end") this.reactivate(sessionId, timestamp);
+
             if (input.type === "subagent") {
-              const payload = input.payload as { runId?: string };
-              if (payload.runId) {
-                this.db
-                  .query(
-                    `UPDATE sessions SET origin_tool_call_id = ?
-                     WHERE parent_session_id = ? AND run_id = ? AND origin_tool_call_id IS NULL`,
-                  )
-                  .run(input.toolCallId ?? null, sessionId, payload.runId);
-              }
+              const { runId } = input.payload as SubagentPayload;
+              if (runId) this.adoptChildren(sessionId, runId, input.toolCallId);
             }
           });
           updTx();
@@ -698,16 +770,11 @@ export class TraceStore {
         )
         .run(timestamp, filesEditedDelta, addDelta, delDelta, sessionId);
 
-      if (input.type === "subagent" && input.toolCallId) {
-        const payload = input.payload as { runId?: string };
-        if (payload.runId) {
-          this.db
-            .query(
-              `UPDATE sessions SET origin_tool_call_id = ?
-               WHERE parent_session_id = ? AND run_id = ? AND origin_tool_call_id IS NULL`,
-            )
-            .run(input.toolCallId, sessionId, payload.runId);
-        }
+      if (input.type !== "session_end") this.reactivate(sessionId, timestamp);
+
+      if (input.type === "subagent") {
+        const { runId } = input.payload as SubagentPayload;
+        if (runId) this.adoptChildren(sessionId, runId, input.toolCallId);
       }
     });
     tx();
