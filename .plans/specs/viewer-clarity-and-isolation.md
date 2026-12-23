@@ -1,6 +1,6 @@
 # Plan: visor claro, subagentes trazables y corrección de aislamiento
 
-- **Estado:** aprobado · 2026-12-22
+- **Estado:** aprobado · 2026-12-23
 
 ## Contexto
 
@@ -75,7 +75,7 @@ Nunca se inventa la intención: sin dato ni regla, se muestra el comando. Las he
 - **Claude:** ya enlaza un nivel. Si un subagente lanza otro, el `runId` que devuelve reasigna el padre correcto.
 - **Resultado:** `last_assistant_message` (Claude) y `send_message` o `Stop` con `fullyIdle` (Antigravity). Si llegan más eventos, la sesión vuelve a estar activa.
 - **Codex, OpenCode y Pi:** se mantiene su enlace actual y se cubre con tests del árbol.
-- **Petición del usuario:** `UserPromptSubmit` en Claude y `lastUserInput` en Antigravity, guardada solo cuando cambia.
+- **Petición del usuario:** `UserPromptSubmit` en Claude y `lastUserInput` en Antigravity. Se guarda cada petición, aunque repita el texto.
 
 Los datos nuevos van en `payload_json` y en columnas existentes: **no hay migración**.
 
@@ -141,6 +141,14 @@ Los datos nuevos van en `payload_json` y en columnas existentes: **no hay migrac
 - La pérdida de eventos sin servidor activo **no** entra en este plan. Con un servidor por proyecto importa más: si el de un proyecto no está arrancado, sus eventos se pierden.
 - Si reinicias `serve` en este repo sin `--db`, abrirá `.what-ai-do/traces.db`. Para ver el historial actual: `--db ~/.what-ai-do/traces.db`.
 - `fix/wad-general-eval-analyzer` toca otros archivos; no se esperan conflictos.
+
+## Ajustes aprobados tras la revisión · 2026-12-23
+
+1. El inspector muestra el encargo y el resultado del subagente también desde el grafo.
+2. `install claude` registra los mismos eventos de interacción que `setup`.
+3. `send_message` de Antigravity se describe según su destinatario.
+4. Se registra cada petición, aunque repita el texto.
+5. La integración se decide después de estos ajustes.
 
 ## Autorización aparte
 

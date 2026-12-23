@@ -12,7 +12,7 @@ The viewer (`web/index.html`) opens on **Actividad**, a numbered timeline of wha
 2. A rule by command type: tests, build, git, install, search. Prefixes such as `cd … &&` are skipped.
 3. The trimmed command.
 
-Intent is never invented. MCP calls read as `Usó <server>: <tool>`.
+Intent is never invented. MCP calls read as `Usó <server>: <tool>`. An Antigravity `send_message` reads as `Informó al agente que le delegó: «…»` when the recipient is the parent session, and as `Envió un mensaje a otro agente: «…»` otherwise.
 
 ## Timeline (`web/src/activity.ts`)
 
@@ -20,12 +20,12 @@ Intent is never invented. MCP calls read as `Usó <server>: <tool>`.
 - Three or more consecutive successful exploration actions collapse into one row (`2–6 Exploró 5 archivos de src/`) and keep their numbers.
 - A subagent row expands into its **Encargo**, nested actions (`8.1`, `8.2.1`), and **Resultado**. Actions whose time ranges overlap show `en paralelo con 8`.
 - Filters: Todo, Explorar, Editar, Ejecutar, Verificar, Delegar. They apply to both tabs.
-- Selecting a row opens the inspector: what it did, the result, and a collapsed **Detalle técnico**.
+- Selecting a row or a graph node opens the inspector: what it did, the result, and a collapsed **Detalle técnico**. A delegation also shows the subagent's **Encargo** and **Resultado**.
 - An `active` session with no events for 5 minutes shows as **Inactiva**. Only the presentation changes.
 
 ## Graph (`web/src/canvas.ts`)
 
-A folded subagent frame hides its actions and nested frames, and the frames below move up. Fit and arrow-key navigation use only what is visible.
+A folded subagent frame hides its actions and nested frames, and the frames below move up. Fit and arrow-key navigation use only what is visible. Request nodes read `Petición` and have no number.
 
 ## Harness logos (`web/src/harnessLogo.ts`)
 
@@ -41,4 +41,4 @@ The logo comes from the event source, not the model, so a subagent can differ fr
 ## Limits
 
 - Sessions stored before this view have no agent sentences and no subagent links; command rules still apply to them.
-- Identical consecutive requests are stored once.
+- The Pi bridge records only the first request of a session, and the OpenCode plugin records none.

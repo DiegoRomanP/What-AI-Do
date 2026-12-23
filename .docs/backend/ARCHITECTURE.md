@@ -43,8 +43,11 @@ Each subagent is a session with a `parentSessionId`; no schema change was needed
   as user requests.
 - The result comes from `last_assistant_message` (Claude) or an idle `Stop` (Antigravity). A
   session that receives more events becomes active again.
-- The user request (`UserPromptSubmit`, `lastUserInput`) is stored as a `thought` of kind
-  `prompt`, only when it changes.
+- Each user request (`UserPromptSubmit`, `lastUserInput`) is stored as a `thought` of kind
+  `prompt`. Its `requestId` tells a repeated request apart from a repeated hook: Claude sends
+  `prompt_id`; Antigravity uses the step of the last `USER_INPUT` in its transcript
+  (`src/providers/antigravity/transcript.ts`). Without a `requestId`, a request equal to the
+  previous one is stored once.
 
 ## Event lifecycle
 
@@ -100,6 +103,7 @@ server's `TraceBus`. While at least one SSE client is connected, `src/store/exte
   `bearerTokenEnv: "WHAT_AI_DO_TOKEN"` rather than embedding secrets.
 - `setup` delegates to each `HarnessAdapter` (see `PROVIDERS.md`) and never writes tokens.
 - The older `install <pi|claude|opencode|all>` command uses `installForPlatform`. `install claude`
+  registers the same hook events as `setup`,
   stores `--token` or `WHAT_AI_DO_TOKEN` in `~/.what-ai-do/token` (`0600`), never in
   `settings.json`, replaces outdated hook commands, and embeds `WHAT_AI_DO_URL` only when it is not
   the default, so the project's `serverUrl` still applies. `installForPlatform("pi", opts)` supports:
