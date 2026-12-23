@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { SECRET_PATTERNS } from "../infra/secrets";
 import { installWad, WAD_MANIFEST_RELATIVE } from "./install";
 import { loadLearningLedger, WAD_LEARNING_RELATIVE } from "./ledger";
 import { detectWadPlatform, wadPaths, type WadPlatform } from "./platform";
@@ -18,13 +19,6 @@ export interface WadEvaluation {
   total: number;
   passedAll: boolean;
 }
-
-const SECRET_PATTERNS: Array<{ name: string; pattern: RegExp }> = [
-  { name: "openai_sk", pattern: /sk-[A-Za-z0-9]{16,}/g },
-  { name: "github_ghp", pattern: /ghp_[A-Za-z0-9]{20,}/g },
-  { name: "bearer_header", pattern: /Authorization:\s*Bearer\s+\S+/gi },
-  { name: "generic_secret", pattern: /(?:api[_-]?key|token|password|secret)["']?\s*[:=]\s*["']?[A-Za-z0-9_\-]{12,}/gi },
-];
 
 function isInsideDir(root: string, target: string): boolean {
   return target === root || target.startsWith(root + sep);
@@ -626,13 +620,11 @@ function checkSecrets(projectDir: string): WadCheck {
                 candidates.add(contained.path);
               }
             } catch {
-              // ignore
             }
           }
         }
       }
     } catch {
-      // manifest checked elsewhere
     }
   }
 
