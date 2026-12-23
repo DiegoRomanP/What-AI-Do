@@ -1,6 +1,7 @@
 import type {
   ActivityTree,
   CompiledGraph,
+  GraphNode,
   LayoutMode,
   TraceSession,
 } from "../../src/graph/types";
@@ -59,7 +60,7 @@ const inspector = new InspectorDrawer(
 );
 
 const canvas = new GraphCanvas(canvasStage, graphSvg, zoomLabel, (node) => {
-  select(node && activeSessionId ? targetFromNode(node, activeSessionId) : null);
+  select(node && activeSessionId ? targetFor(node) : null);
 });
 
 const activityView = new ActivityView(activityPanel, (action) => {
@@ -88,6 +89,12 @@ function nodeForKey(key: string | null) {
   return currentGraph?.nodes.find((node) =>
     node.eventIds.some((id) => `${node.sessionId ?? activeSessionId}:${id}` === key),
   );
+}
+
+function targetFor(node: GraphNode): InspectorTarget {
+  const rootId = activeSessionId!;
+  const action = activityView.find(`${node.sessionId ?? rootId}:${node.primaryEventId}`);
+  return targetFromNode(node, rootId, action);
 }
 
 function highlight(key: string | null): void {
@@ -132,7 +139,7 @@ function stepSelection(delta: number): void {
   if (nodes.length === 0 || !activeSessionId) return;
   const idx = nodes.findIndex((n) => n.id === nodeForKey(selectedKey)?.id);
   const nextIdx = idx === -1 ? 0 : (idx + delta + nodes.length) % nodes.length;
-  select(targetFromNode(nodes[nextIdx], activeSessionId));
+  select(targetFor(nodes[nextIdx]));
 }
 
 function renderSessionHeader(): void {
@@ -389,7 +396,7 @@ async function refreshAfterEventDeletion(
   const node = nextEventId ? nodeForKey(`${loc.sessionId}:${nextEventId}`) : undefined;
   if (node && activeSessionId) {
     highlight(`${loc.sessionId}:${nextEventId}`);
-    await inspector.open(targetFromNode(node, activeSessionId), nextEventId!);
+    await inspector.open(targetFor(node), nextEventId!);
     return;
   }
   select(null);

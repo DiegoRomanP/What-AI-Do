@@ -51,8 +51,9 @@ export interface InspectorTarget {
   subagent?: ActivitySubagent;
 }
 
-export function targetFromNode(node: GraphNode, rootSessionId: string): InspectorTarget {
+export function targetFromNode(node: GraphNode, rootSessionId: string, action?: ActivityAction): InspectorTarget {
   return {
+    subagent: action?.subagent,
     number: node.number ?? String(node.stepNumber),
     sessionId: node.sessionId ?? rootSessionId,
     eventIds: node.eventIds,

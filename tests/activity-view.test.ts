@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { compileActivity } from "../src/graph/activity";
-import type { ActivityAction, CompiledGraph, SessionTree, TraceEvent } from "../src/graph/types";
+import type { ActivityAction, CompiledGraph, GraphNode, SessionTree, TraceEvent } from "../src/graph/types";
 import { branchFilter, formatDuration, groupRows, matchesFilter, statusLabel } from "../web/src/activity";
 import { visibleGraph } from "../web/src/canvas";
+import { targetFromNode } from "../web/src/inspector";
 import { harnessName, harnessLogoUrl } from "../web/src/harnessLogo";
 
 function action(number: string, extra: Partial<ActivityAction> = {}): ActivityAction {
@@ -121,6 +122,32 @@ describe("activity paths", () => {
       children: [],
     };
     expect(compileActivity(tree).groups[0].actions[0].path).toBe("src/a.ts");
+  });
+});
+
+describe("inspector target from the graph", () => {
+  const node: GraphNode = {
+    id: "n",
+    eventIds: ["e1"],
+    primaryEventId: "e1",
+    seq: 1,
+    stepNumber: 1,
+    type: "subagent",
+    source: "claude-hook",
+    title: "Delegó en un subagente",
+    timestamp: 1000,
+    badgeCount: 1,
+    x: 0,
+    y: 0,
+    width: 0,
+    height: 0,
+    seed: 1,
+  };
+
+  test("carries the task and result of a subagent", () => {
+    const subagent = { name: "a", task: "Revisar", result: "Listo", status: "completed" as const, updatedAt: 1, groups: [] };
+    expect(targetFromNode(node, "root", action("1", { subagent })).subagent).toBe(subagent);
+    expect(targetFromNode(node, "root", action("1")).subagent).toBeUndefined();
   });
 });
 
