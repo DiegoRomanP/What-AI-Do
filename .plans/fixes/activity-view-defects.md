@@ -1,8 +1,8 @@
 # Plan: corregir los dos fallos de la vista de actividad
 
-- **Estado:** aprobado · 2026-12-23
-- **Avance:** F0–F4 y paso 4 de «Verificación» hechos. Pendiente F5 (fallo 3), autorizada el 2026-12-23.
-- **Origen:** Engram #2713 y #2703. Completa `.plans/specs/viewer-clarity-and-isolation.md`, que sigue en `aprobado` hasta resolver esto.
+- **Estado:** terminado · 2026-12-23
+- **Avance:** F0–F5 y paso 4 de «Verificación» hechos; M1–M7 cumplidas.
+- **Origen:** Engram #2713 y #2703. Completa `.plans/specs/viewer-clarity-and-isolation.md`, que queda `terminado` junto con este.
 
 ## Contexto
 
@@ -89,3 +89,4 @@ F1 y F2 podrían ir en paralelo, pero son pocas líneas: las hago en secuencia, 
 
 - Las dos filas internas ya guardadas seguirán visibles: no se borran datos. Tampoco cambian los tres subagentes antiguos que figuran activos.
 - En sesiones con `--agent` o el ajuste `agent`, los agentes internos llegan con el nombre de ese agente y no se distinguen por este campo. Tu `settings.json` global no define `agent`. Quedará documentado.
+- Fuera de este plan: un `PostToolUse` que llega después del `SubagentStop` se descarta y la llamada queda `interrupted` (observado con `SubagentHandback`).
