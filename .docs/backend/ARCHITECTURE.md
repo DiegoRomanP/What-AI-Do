@@ -42,7 +42,8 @@ Each subagent is a session with a `parentSessionId`; no schema change was needed
 - Claude also sends `SubagentStop` for its internal agents (`/compact`, suggestions), with an empty
   `agent_type`; those stops are dropped. In sessions started with `--agent` or the `agent` setting
   they carry that agent's name, so they cannot be told apart.
-- Claude also sends `UserPromptSubmit` for its `<task-notification>` messages; they are not stored
+- Claude also sends `UserPromptSubmit` for its `<task-notification>` messages and for
+  `<agent-message …>` (subagent hand-backs and messages from other agents); they are not stored
   as user requests.
 - The result comes from `last_assistant_message` (Claude) or an idle `Stop` (Antigravity). A
   session that receives more events becomes active again.
