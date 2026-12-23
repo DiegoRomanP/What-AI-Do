@@ -585,13 +585,13 @@ export class TraceStore {
           return this.mapEvent(existingRunning) as TraceEvent<T>;
         }
       } else {
-        const runningRow = this.db
+        const openRow = this.db
           .query<EventRow, [string, string]>(
-            "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND state = 'running' ORDER BY seq ASC LIMIT 1",
+            "SELECT * FROM events WHERE session_id = ? AND tool_call_id = ? AND state IN ('running', 'interrupted') ORDER BY seq ASC LIMIT 1",
           )
           .get(sessionId, input.toolCallId);
 
-        if (runningRow) {
+        if (openRow) {
           if (contentHash) {
             const recent = this.db
               .query<EventRow, [string, string, string, number, number]>(
@@ -603,14 +603,14 @@ export class TraceStore {
               )
               .get(
                 sessionId,
-                runningRow.id,
+                openRow.id,
                 contentHash,
                 timestamp - HASH_DEDUPE_WINDOW_MS,
                 timestamp + HASH_DEDUPE_WINDOW_MS,
               );
             if (recent) {
               const delTx = this.db.transaction(() => {
-                this.db.query("DELETE FROM events WHERE id = ?").run(runningRow.id);
+                this.db.query("DELETE FROM events WHERE id = ?").run(openRow.id);
                 this.db
                   .query("UPDATE sessions SET event_count = MAX(event_count - 1, 0) WHERE id = ?")
                   .run(sessionId);
@@ -621,7 +621,7 @@ export class TraceStore {
           }
 
           const durationMs =
-            input.durationMs ?? Math.max(0, timestamp - runningRow.timestamp);
+            input.durationMs ?? Math.max(0, timestamp - openRow.timestamp);
           const payloadJson = JSON.stringify(input.payload);
           const updTx = this.db.transaction(() => {
             this.db
@@ -646,7 +646,7 @@ export class TraceStore {
                 input.state ?? null,
                 contentHash,
                 payloadJson,
-                runningRow.id,
+                openRow.id,
               );
 
             let addDelta = 0;
@@ -670,7 +670,9 @@ export class TraceStore {
               )
               .run(timestamp, filesEditedDelta, addDelta, delDelta, sessionId);
 
-            if (input.type !== "session_end") this.reactivate(sessionId, timestamp);
+            if (input.type !== "session_end" && openRow.state !== "interrupted") {
+              this.reactivate(sessionId, timestamp);
+            }
 
             if (input.type === "subagent") {
               const { runId } = input.payload as SubagentPayload;
@@ -680,15 +682,15 @@ export class TraceStore {
           updTx();
 
           return {
-            id: runningRow.id,
+            id: openRow.id,
             sessionId,
-            seq: runningRow.seq,
+            seq: openRow.seq,
             type: input.type,
             source: input.source,
-            turnIndex: input.turnIndex ?? runningRow.turn_index ?? undefined,
+            turnIndex: input.turnIndex ?? openRow.turn_index ?? undefined,
             toolCallId: input.toolCallId,
-            parentToolCallId: input.parentToolCallId ?? runningRow.parent_tool_call_id ?? undefined,
-            timestamp: runningRow.timestamp,
+            parentToolCallId: input.parentToolCallId ?? openRow.parent_tool_call_id ?? undefined,
+            timestamp: openRow.timestamp,
             durationMs,
             state: input.state,
             payload: input.payload,

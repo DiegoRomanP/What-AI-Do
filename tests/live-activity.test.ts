@@ -168,6 +168,32 @@ describe("live activity lifecycle", () => {
     store.close();
   });
 
+  test("a result arriving after the session ended completes its call without reopening it", () => {
+    const store = new TraceStore(":memory:");
+    const session = store.createSession({ title: "Test", agentName: "claude-code" });
+    const call = { type: "tool_call", source: "claude-hook-child", toolCallId: "back" } as const;
+    store.appendEvent(session.id, {
+      ...call,
+      state: "running",
+      timestamp: 1000,
+      payload: { toolName: "SubagentHandback", status: "ok" },
+    });
+    store.endSession(session.id, { status: "completed" }, "claude-hook-child", 1100);
+
+    store.appendEvent(session.id, {
+      ...call,
+      timestamp: 1200,
+      payload: { toolName: "SubagentHandback", status: "ok", resultPreview: "entregado" },
+    });
+
+    const event = store.getSessionEvents(session.id).find((e) => e.toolCallId === "back");
+    expect(event?.state).toBeUndefined();
+    expect(event?.durationMs).toBe(200);
+    expect(event?.payload).toMatchObject({ resultPreview: "entregado" });
+    expect(store.getSession(session.id)).toMatchObject({ status: "completed", endedAt: 1100 });
+    store.close();
+  });
+
   test("legacy DB without state column migrates additively and preserves rows (M7)", () => {
     const dbPath = makeTempDb();
     const raw = new Database(dbPath, { create: true });
