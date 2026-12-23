@@ -5,14 +5,7 @@ import { tmpdir } from "node:os";
 import type { EventSource } from "../src/graph/types";
 import type { NormalizedHook, ProviderId } from "../src/providers/types";
 import { MAX_CAPTURE_BYTES, isBinaryContent, isSensitivePath } from "../src/capture/redaction";
-import { normalizeClaudeHook } from "../src/providers/claude/normalize";
-import { normalizeCodexHook, parseApplyPatchFiles } from "../src/providers/codex/normalize";
-import {
-  antigravityHookResponse,
-  normalizeAntigravityHook,
-} from "../src/providers/antigravity/normalize";
-import { normalizeOpencodeHook } from "../src/providers/opencode/normalize";
-import { normalizePiHook } from "../src/providers/pi/normalize";
+import { getHarness, isProviderId, resolveHarnessBySource } from "../src/harness/registry";
 import {
   displayPath,
   extractEntries,
@@ -71,70 +64,64 @@ function safeId(input: string): string {
   return input.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 120);
 }
 
-function providerFromSource(source: EventSource): ProviderId {
-  switch (source) {
-    case "codex-hook":
-      return "codex";
-    case "antigravity-hook":
-      return "antigravity";
-    case "opencode-plugin":
-      return "opencode";
-    case "pi-bridge":
-    case "pi-bridge-child":
-      return "pi";
-    case "claude-hook":
-    case "claude-hook-child":
-    default:
-      return "claude";
+interface ApplyPatchFileChange {
+  action: "create" | "modify" | "delete";
+  path: string;
+}
+
+const AGENT_LABELS: Record<ProviderId, { titlePrefix: string; agentName: string }> = {
+  claude: { titlePrefix: "Claude", agentName: "claude-code" },
+  codex: { titlePrefix: "Codex", agentName: "codex" },
+  antigravity: { titlePrefix: "Antigravity", agentName: "antigravity" },
+  opencode: { titlePrefix: "OpenCode", agentName: "opencode" },
+  pi: { titlePrefix: "Pi", agentName: "pi" },
+};
+
+function parseApplyPatchFiles(patch: string): ApplyPatchFileChange[] {
+  const changes: ApplyPatchFileChange[] = [];
+  const seen = new Set<string>();
+  for (const line of patch.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    let action: ApplyPatchFileChange["action"] | undefined;
+    let filePath: string | undefined;
+
+    if (trimmed.startsWith("*** Add File:")) {
+      action = "create";
+      filePath = trimmed.slice("*** Add File:".length).trim();
+    } else if (trimmed.startsWith("*** Update File:")) {
+      action = "modify";
+      filePath = trimmed.slice("*** Update File:".length).trim();
+    } else if (trimmed.startsWith("*** Delete File:")) {
+      action = "delete";
+      filePath = trimmed.slice("*** Delete File:".length).trim();
+    }
+
+    if (action && filePath) {
+      const key = `${action}:${filePath}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        changes.push({ action, path: filePath });
+      }
+    }
   }
+  return changes;
+}
+
+function providerFromSource(source: EventSource): ProviderId {
+  const resolved = resolveHarnessBySource(source);
+  return resolved && resolved !== "generic" ? resolved : "claude";
 }
 
 function sourceFromProvider(provider: ProviderId): EventSource {
-  switch (provider) {
-    case "codex":
-      return "codex-hook";
-    case "antigravity":
-      return "antigravity-hook";
-    case "opencode":
-      return "opencode-plugin";
-    case "pi":
-      return "pi-bridge";
-    case "claude":
-    default:
-      return "claude-hook";
-  }
-}
-
-function normalizeByProvider(provider: ProviderId, raw: unknown): NormalizedHook | null {
-  switch (provider) {
-    case "codex":
-      return normalizeCodexHook(raw);
-    case "antigravity":
-      return normalizeAntigravityHook(raw);
-    case "opencode":
-      return normalizeOpencodeHook(raw);
-    case "pi":
-      return normalizePiHook(raw);
-    case "claude":
-    default:
-      return normalizeClaudeHook(raw);
-  }
+  const adapter = getHarness(provider);
+  const preferred = adapter?.eventSources.find(
+    (source) => source === "pi-bridge" || source.endsWith("-hook") || source.endsWith("-plugin"),
+  );
+  return (preferred ?? adapter?.eventSources[0] ?? "claude-hook") as EventSource;
 }
 
 function agentLabelFor(provider: ProviderId): { titlePrefix: string; agentName: string } {
-  switch (provider) {
-    case "codex":
-      return { titlePrefix: "Codex", agentName: "codex" };
-    case "antigravity":
-      return { titlePrefix: "Antigravity", agentName: "antigravity" };
-    case "opencode":
-      return { titlePrefix: "OpenCode", agentName: "opencode" };
-    case "pi":
-      return { titlePrefix: "Pi", agentName: "pi" };
-    case "claude":
-    default:
-      return { titlePrefix: "Claude", agentName: "claude-code" };
-  }
+  return AGENT_LABELS[provider] ?? AGENT_LABELS.claude;
 }
 
 function extractPatchText(args: Record<string, unknown>): string | undefined {
@@ -209,7 +196,8 @@ function buildSessionMeta(
 
 export async function handleHookPayload(payload: HookPayload, options: HookOptions): Promise<void> {
   const provider = options.provider ?? providerFromSource(options.source);
-  const normalized = normalizeByProvider(provider, payload);
+  const adapter = getHarness(provider);
+  const normalized = adapter?.normalizeHook?.(payload) ?? null;
   if (!normalized) return;
 
   const isChild = Boolean(normalized.parentSessionId);
@@ -514,31 +502,19 @@ export async function handleHookPayload(payload: HookPayload, options: HookOptio
 
 function resolveCliProvider(args: string[]): { provider: ProviderId; source: EventSource } {
   const providerIdx = args.indexOf("--provider");
-  if (providerIdx !== -1 && args[providerIdx + 1]) {
-    const raw = args[providerIdx + 1];
-    if (
-      raw === "claude" ||
-      raw === "codex" ||
-      raw === "antigravity" ||
-      raw === "pi" ||
-      raw === "opencode"
-    ) {
-      return { provider: raw, source: sourceFromProvider(raw) };
-    }
+  const rawProvider = providerIdx !== -1 ? args[providerIdx + 1] : undefined;
+  if (rawProvider && isProviderId(rawProvider)) {
+    return { provider: rawProvider, source: sourceFromProvider(rawProvider) };
   }
   const sourceIdx = args.indexOf("--source");
-  const rawSource = sourceIdx !== -1 ? args[sourceIdx + 1] : "claude-hook";
-  const source: EventSource =
-    rawSource === "codex-hook"
-      ? "codex-hook"
-      : rawSource === "antigravity-hook"
-        ? "antigravity-hook"
-        : rawSource === "opencode-plugin"
-          ? "opencode-plugin"
-          : rawSource === "pi-bridge"
-            ? "pi-bridge"
-            : "claude-hook";
-  return { provider: providerFromSource(source), source };
+  const rawSource = sourceIdx !== -1 ? args[sourceIdx + 1] : undefined;
+  if (rawSource) {
+    const resolved = resolveHarnessBySource(rawSource);
+    if (resolved && resolved !== "generic") {
+      return { provider: resolved, source: rawSource as EventSource };
+    }
+  }
+  return { provider: "claude", source: "claude-hook" };
 }
 
 async function runCli(): Promise<void> {
@@ -560,8 +536,9 @@ async function runCli(): Promise<void> {
     }
   } catch {
   }
-  if (provider === "antigravity") {
-    process.stdout.write(antigravityHookResponse(rawPayload));
+  const response = getHarness(provider)?.hookResponse?.(rawPayload);
+  if (response) {
+    process.stdout.write(response);
   }
 }
 
