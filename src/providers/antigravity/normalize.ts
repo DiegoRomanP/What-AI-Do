@@ -1,3 +1,4 @@
+import { isAbsolute, relative } from "node:path";
 import type { HookPhase, NormalizedHook, NormalizedToolKind } from "../types";
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -126,6 +127,32 @@ function normalizeAntigravityArgs(rawArgs: Record<string, unknown>): Record<stri
   return args;
 }
 
+function workspaceOf(paths: unknown, cwd: string | undefined): string | undefined {
+  if (!Array.isArray(paths)) return undefined;
+  const roots = paths.filter((path): path is string => typeof path === "string" && path.trim() !== "");
+  const owner = roots.find((root) => {
+    if (!cwd) return false;
+    const rel = relative(root, cwd);
+    return !rel.startsWith("..") && !isAbsolute(rel);
+  });
+  return owner ?? roots[0];
+}
+
+function subagentSpecs(args: Record<string, unknown>): Array<Record<string, unknown>> {
+  const listed = Array.isArray(args.Subagents)
+    ? args.Subagents.map(asRecord).filter((entry) => entry !== undefined)
+    : [];
+  return (listed.length > 0 ? listed : [args]).map((entry) => {
+    const agent = pickString(entry, ["Role", "TypeName"]);
+    const prompt = pickString(entry, ["Prompt"]);
+    return { ...entry, ...(agent ? { agent } : {}), ...(prompt ? { task: prompt, prompt } : {}) };
+  });
+}
+
+function childConversationIds(text: string): string[] {
+  return [...text.matchAll(/"conversationId"\s*:\s*"([^"]+)"/g)].map((match) => match[1]);
+}
+
 export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
   const obj = asRecord(raw);
   if (!obj) return null;
@@ -135,9 +162,15 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
   if (!phase) return null;
 
   const sessionId = pickString(obj, ["conversationId", "sessionId", "session_id"]) ?? "antigravity-session";
-  const parentSessionId = pickString(obj, ["parentSessionId", "parent_session_id"]);
-  const cwd = pickString(obj, ["cwd", "workspaceRoot"]) ?? process.cwd();
-  const model = pickString(obj, ["model"]);
+  const rootId = pickString(obj, ["rootConversationId"]);
+  const parentSessionId =
+    pickString(obj, ["parentSessionId", "parent_session_id"]) ??
+    (rootId !== sessionId ? rootId : undefined);
+  const explicitCwd = pickString(obj, ["cwd", "workspaceRoot"]);
+  const projectDir = workspaceOf(obj.workspacePaths, explicitCwd);
+  const cwd = explicitCwd ?? projectDir ?? process.cwd();
+  const model = pickString(obj, ["modelName", "model"]);
+  const prompt = pickString(obj, ["lastUserInput", "prompt", "userInput"]);
 
   const toolCall = asRecord(obj.toolCall);
   const callId =
@@ -149,14 +182,18 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
     sessionId,
     ...(parentSessionId ? { parentSessionId } : {}),
     cwd,
+    ...(projectDir ? { projectDir } : {}),
     ...(callId ? { callId } : {}),
     ...(model ? { model } : {}),
+    ...(prompt ? { prompt } : {}),
   };
 
-  if (phase === "prompt") {
-    const prompt = pickString(obj, ["lastUserInput", "prompt", "userInput"]);
-    if (!prompt) return null;
-    result.prompt = prompt;
+  if (phase === "prompt") return prompt ? result : null;
+
+  if (phase === "turn_stop" && parentSessionId && obj.fullyIdle === true) {
+    const error = pickString(obj, ["error"]);
+    result.phase = "subagent_stop";
+    result.outcome = error ? { status: "error", text: error } : { status: "ok" };
     return result;
   }
 
@@ -185,9 +222,12 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
       name: toolName,
       args: normalizeAntigravityArgs(rawArgs),
     };
+    if (result.tool.kind === "subagent") result.tool.subagents = subagentSpecs(rawArgs);
 
     if (phase === "post") {
-      const response = obj.error ?? obj.result ?? obj.output ?? obj.toolResponse ?? obj.tool_response;
+      const response = [obj.error, obj.result, obj.output, obj.toolResponse, obj.tool_response].find(
+        (value) => value !== undefined && value !== null && value !== "",
+      );
       const responseObj = asRecord(obj.result) ?? asRecord(obj.output);
       const isFailure =
         eventName === "postToolUseFailure" ||
@@ -202,12 +242,14 @@ export function normalizeAntigravityHook(raw: unknown): NormalizedHook | null {
         pickNumber(obj, ["durationMs", "duration_ms"]) ??
         (responseObj ? pickNumber(responseObj, ["durationMs", "duration_ms"]) : undefined);
       const text = extractText(response);
+      const runIds = result.tool.kind === "subagent" ? childConversationIds(text ?? "") : [];
 
       result.outcome = {
         status: isFailure || (exitCode !== undefined && exitCode !== 0) ? "error" : "ok",
         ...(exitCode !== undefined ? { exitCode } : {}),
         ...(durationMs !== undefined ? { durationMs } : {}),
         ...(text !== undefined ? { text } : {}),
+        ...(runIds.length > 0 ? { runIds } : {}),
       };
     }
   }
