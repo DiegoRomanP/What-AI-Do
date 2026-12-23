@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -59,17 +59,26 @@ function isHomeDir(path: string, homeDir: string = homedir()): boolean {
   return canonicalPath(path) === canonicalPath(homeDir);
 }
 
+function isOwnFile(path: string): boolean {
+  try {
+    const { uid } = statSync(path);
+    return process.getuid === undefined || uid === process.getuid();
+  } catch {
+    return false;
+  }
+}
+
 export function hasProjectScope(projectDir: string, homeDir?: string): boolean {
   const root = findProjectRoot(projectDir);
   if (isHomeDir(root, homeDir)) return false;
   const dir = projectDataDir(root);
-  return existsSync(join(dir, PROJECT_CONFIG_FILENAME)) || existsSync(join(dir, "traces.db"));
+  return isOwnFile(join(dir, PROJECT_CONFIG_FILENAME)) || isOwnFile(join(dir, "traces.db"));
 }
 
 export function readProjectConfig(projectDir: string): ProjectConfig | undefined {
   const root = findProjectRoot(projectDir);
   const cfgPath = projectConfigPath(root);
-  if (!existsSync(cfgPath)) return undefined;
+  if (!isOwnFile(cfgPath)) return undefined;
   try {
     const parsed: unknown = JSON.parse(readFileSync(cfgPath, "utf8"));
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
@@ -179,7 +188,7 @@ export function findProjectRoot(cwd: string): string {
     if (existsSync(join(current, ".git"))) {
       return mainRepoRoot(current);
     }
-    if (existsSync(projectConfigPath(current)) && !isHomeDir(current)) {
+    if (isOwnFile(projectConfigPath(current)) && !isHomeDir(current)) {
       return current;
     }
     const parent = dirname(current);
@@ -212,7 +221,8 @@ export function dbScope(dbPath: string, homeDir: string = homedir()): DbScope {
   const dir = canonicalPath(dirname(resolve(dbPath)));
   const userDirs = [process.env.WHAT_AI_DO_HOME?.trim(), join(homeDir, ".what-ai-do")];
   if (userDirs.some((userDir) => userDir && canonicalPath(userDir) === dir)) return { kind: "user" };
-  return basename(dir) === ".what-ai-do" ? { kind: "project", root: dirname(dir) } : { kind: "custom" };
+  if (basename(dir) !== ".what-ai-do") return { kind: "custom" };
+  return { kind: "project", root: canonicalPath(findProjectRoot(dirname(dir))) };
 }
 
 export function acceptsWorkspace(scope: DbScope, workspaceRoot: string | undefined): boolean {
