@@ -680,6 +680,22 @@ describe("antigravity subagents end to end", () => {
     });
   });
 
+  test("a Claude subagent hand-back is not recorded as a user request", async () => {
+    await withCapture(async ({ dir, store, claude }) => {
+      const prompt = (text: string) => ({
+        session_id: "back",
+        cwd: dir,
+        hook_event_name: "UserPromptSubmit",
+        prompt: text,
+      });
+      await claude(prompt("Revisa el proyecto"));
+      await claude(prompt('<agent-message from="a111">\n[Subagent hand-back] Exporta add\n</agent-message>'));
+
+      const tree = compileActivity(store.getSessionTree("back")!);
+      expect(tree.groups.map((group) => group.prompt)).toEqual(["Revisa el proyecto"]);
+    });
+  });
+
   test("a nested Claude subagent hangs from its spawner", async () => {
     await withCapture(async ({ dir, store, claude }) => {
       const hook = (event: string, agentId: string, extra: Record<string, unknown> = {}) => ({

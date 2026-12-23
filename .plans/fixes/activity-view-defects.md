@@ -1,7 +1,7 @@
 # Plan: corregir los dos fallos de la vista de actividad
 
 - **Estado:** aprobado · 2026-12-23
-- **Avance:** F0–F4 hechas y M1–M6 cumplidas. Pendiente el paso 4 de «Verificación», en vivo.
+- **Avance:** F0–F4 y paso 4 de «Verificación» hechos. Pendiente F5 (fallo 3), autorizada el 2026-12-23.
 - **Origen:** Engram #2713 y #2703. Completa `.plans/specs/viewer-clarity-and-isolation.md`, que sigue en `aprobado` hasta resolver esto.
 
 ## Contexto
@@ -34,6 +34,10 @@ En otro caso, las acciones previas van en un grupo **sin encabezado** y la petic
 
 `normalizeClaudeHook` devuelve `null` si la fase es `subagent_stop` y no hay `agent_type`. El evento no sale del hook y su texto (resumen de `/compact`, sugerencias) deja de guardarse.
 
+### Fallo 3 · `src/providers/claude/normalize.ts`
+
+Apareció en la comprobación en vivo. Claude Code entrega el informe de un subagente por `UserPromptSubmit` con un texto `<agent-message from="…">` y se guardaba como petición (sesión `469ad7d9`, `seq` 74). `normalizeClaudeHook` lo descarta igual que `<task-notification>`. La fila ya guardada no se borra.
+
 ## Fases
 
 | Fase | Contenido | Orden |
@@ -43,6 +47,7 @@ En otro caso, las acciones previas van en un grupo **sin encabezado** y la petic
 | F2 | Fallo 2: test que falla, corrección, commit | Tras F0; independiente de F1 |
 | F3 | Documentación: `.docs/frontend/ACTIVITY_VIEW.md` y `.docs/backend/ARCHITECTURE.md` | Tras F1 y F2 |
 | F4 | Verificación y code review con las métricas; fusión local en `main` | Final |
+| F5 | Fallo 3: test que falla, corrección, documentación, code review, M5 y M7, fusión local en `main` | Tras F4 |
 
 F1 y F2 podrían ir en paralelo, pero son pocas líneas: las hago en secuencia, sin agentes. Skills: `test-driven-development`, `code-review`, `verification-before-completion`.
 
@@ -65,6 +70,7 @@ F1 y F2 podrían ir en paralelo, pero son pocas líneas: las hago en secuencia, 
 | M4 | `SubagentStop` de un subagente real | Guarda su resultado igual que ahora |
 | M5 | `bun run typecheck`, `bun run build:web` y `bun test` | 0 fallos (partida: 367 correctos) |
 | M6 | Filas de la BD real modificadas por la corrección | 0 |
+| M7 | Peticiones creadas por un `UserPromptSubmit` que empieza por `<agent-message` | 0 |
 
 ## Verificación
 
