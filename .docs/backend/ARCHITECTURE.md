@@ -28,6 +28,8 @@ then the project's loopback `serverUrl`, then `http://127.0.0.1:4317`. They neve
 - Adapters look for the token in `WHAT_AI_DO_TOKEN`, then in the `token` file of
   `WHAT_AI_DO_HOME`, `<projectRoot>/.what-ai-do/` (if that project has a config or database),
   and `~/.what-ai-do/`.
+- A `.what-ai-do/config.json` or database owned by another OS user is ignored, so a shared
+  parent folder cannot redirect traces or tokens.
 
 ## Subagent linking
 

@@ -23,6 +23,10 @@ Intent is never invented. MCP calls read as `Usó <server>: <tool>`.
 - Selecting a row opens the inspector: what it did, the result, and a collapsed **Detalle técnico**.
 - An `active` session with no events for 5 minutes shows as **Inactiva**. Only the presentation changes.
 
+## Graph (`web/src/canvas.ts`)
+
+A folded subagent frame hides its actions and nested frames, and the frames below move up. Fit and arrow-key navigation use only what is visible.
+
 ## Harness logos (`web/src/harnessLogo.ts`)
 
 The logo comes from the event source, not the model, so a subagent can differ from its parent. Unknown sources get a neutral icon. The SVGs in `web/assets/harness/` come from `@lobehub/icons-static-svg` (see `NOTICE.md`).
@@ -31,7 +35,7 @@ The logo comes from the event source, not the model, so a subagent can differ fr
 
 - Rows and toggles are buttons; toggles carry `aria-expanded`.
 - The view tabs follow the APG tabs pattern (arrow keys, `Home`, `End`).
-- Focus is restored after a live refresh.
+- Focus, scroll position, and open requests are kept across live refreshes.
 - At 720 px or less, the inspector and the **Mejorar** panel cover the screen.
 
 ## Limits
