@@ -15,6 +15,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { installForPlatform, setupProviders } from "../src/install";
 import {
+  acceptsWorkspace,
+  dbScope,
   findProjectRoot,
   projectServerPort,
   readProjectConfig,
@@ -129,6 +131,21 @@ describe("project root resolution", () => {
     writeProjectConfig(project, {});
     expect(findProjectRoot(join(project, "sub"))).toBe(project);
   });
+
+  test("a project config owned by another user is ignored", () => {
+    const shared = join(tempDir(), "shared");
+    mkdirSync(join(shared, "work"), { recursive: true });
+    writeProjectConfig(shared, { serverUrl: "http://127.0.0.1:5010" });
+    const getuid = process.getuid!;
+    process.getuid = () => getuid() + 1;
+    try {
+      expect(findProjectRoot(join(shared, "work"))).toBe(join(shared, "work"));
+      expect(resolveServerUrl(shared)).toBe(DEFAULT_URL);
+    } finally {
+      process.getuid = getuid;
+    }
+    expect(resolveServerUrl(join(shared, "work"))).toBe("http://127.0.0.1:5010");
+  });
 });
 
 describe("server URL resolution", () => {
@@ -199,6 +216,32 @@ describe("server URL resolution", () => {
 });
 
 describe("server isolation", () => {
+  test("a database kept in a subdirectory or linked worktree still accepts its repository", () => {
+    const base = tempDir();
+    const repo = makeRepo(base, "p");
+    const worktree = join(base, "wt");
+    git(repo, "worktree", "add", "-q", worktree);
+    const other = makeRepo(base, "q");
+    for (const dir of [join(repo, "packages", "app"), worktree]) {
+      const scope = dbScope(join(dir, ".what-ai-do", "traces.db"));
+      expect([repo, worktree, other].map((root) => acceptsWorkspace(scope, root))).toEqual([true, true, false]);
+    }
+  });
+
+  test("a project Pi install points its HTTP MCP entry at the project server", () => {
+    const base = tempDir();
+    const repo = scopedRepo(base, "p", "http://127.0.0.1:5011");
+    installForPlatform("pi", {
+      homeDir: join(base, "home"),
+      projectDir: repo,
+      project: true,
+      mcp: true,
+      transport: "http",
+    });
+    const config = JSON.parse(readFileSync(join(repo, ".pi", "mcp.json"), "utf8"));
+    expect(Object.values<{ url: string }>(config.mcpServers)[0].url).toBe("http://127.0.0.1:5011/mcp");
+  });
+
   test("a project server stores nothing from another project but accepts its own worktrees", async () => {
     const base = tempDir();
     const a = scopedRepo(base, "a");

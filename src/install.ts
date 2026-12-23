@@ -15,6 +15,7 @@ import {
 import { hookEntryContainsCommand, stripOwnedHooks } from "./infra/hooks-json";
 import {
   DEFAULT_SERVER_URL,
+  resolveServerUrl,
   defaultProjectServerUrl,
   isLoopbackUrl,
   readProjectConfig,
@@ -191,7 +192,8 @@ export function mergePiMcpConfig(
   const configPath = opts.project
     ? join(ctx.projectDir, ".pi", "mcp.json")
     : join(ctx.homeDir, ".pi", "agent", "mcp.json");
-  const desired = desiredPiMcpServerConfig(transport, ctx.serverUrl);
+  const serverUrl = opts.project && !opts.serverUrl ? resolveServerUrl(ctx.projectDir) : ctx.serverUrl;
+  const desired = desiredPiMcpServerConfig(transport, serverUrl);
 
   let root: Record<string, unknown> = {};
   let existed = false;
