@@ -315,6 +315,7 @@ export interface ActivitySubagent {
 
 export interface ActivityAction extends ActionDescription {
   number: string;
+  path?: string;
   sessionId: string;
   primaryEventId: string;
   eventIds: string[];

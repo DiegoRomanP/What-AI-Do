@@ -8,6 +8,7 @@ import type {
   ActivityStatus,
   ActivitySubagent,
   ActivityTree,
+  FileReadPayload,
   SessionStatus,
   SessionTree,
   SubagentPayload,
@@ -159,10 +160,12 @@ function buildAction(item: Item, number: string): ActivityAction {
       : event,
   );
   const harness = harnessOf(event.source);
+  const path = event.type === "file_read" || event.type === "explore" ? (event.payload as FileReadPayload).path : undefined;
 
   return {
     ...described,
     number,
+    ...(path ? { path: redactSecrets(path) } : {}),
     sessionId: event.sessionId,
     primaryEventId: event.id,
     eventIds: event.id ? [event.id] : [],
