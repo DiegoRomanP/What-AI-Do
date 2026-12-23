@@ -1,4 +1,5 @@
 import type { EventSource } from "../graph/types";
+import type { HarnessId } from "../harness/types";
 
 export type ProviderId = "claude" | "codex" | "antigravity" | "pi" | "opencode";
 
@@ -47,7 +48,7 @@ export interface InstallContext {
 }
 
 export interface InstallAction {
-  provider: ProviderId;
+  provider: HarnessId;
   target: string;
   kind: "mcp" | "hook" | "skill" | "extension" | "plugin";
   operation: "create" | "update" | "remove" | "skip" | "manual";

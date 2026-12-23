@@ -13,7 +13,7 @@ import {
   type Platform,
   type SetupTarget,
 } from "./install";
-import { isProviderId } from "./providers/registry";
+import { isProviderId } from "./harness/registry";
 import { HUMAN_TRANSITIONS } from "./improvement/schema";
 import { detectWadPlatform, type WadPlatform } from "./wad/platform";
 import { installWad } from "./wad/install";
