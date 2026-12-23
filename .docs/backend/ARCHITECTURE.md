@@ -35,8 +35,10 @@ Each subagent is a session with a `parentSessionId`; no schema change was needed
 
 - Antigravity: the `conversationId` returned to the parent is the child's `runId`.
   `rootConversationId` is a provisional parent when the child arrives first.
-- Claude: `SubagentStart`/`SubagentStop` link one level, and the `runId` returned by a nested
-  spawn reassigns the right parent.
+- Claude: `SubagentStart`/`SubagentStop` link one level. The `agentId` in the `Agent` tool
+  response joins each delegation with its session, and reassigns the parent of nested spawns.
+- Claude also sends `UserPromptSubmit` for its `<task-notification>` messages; they are not stored
+  as user requests.
 - The result comes from `last_assistant_message` (Claude) or an idle `Stop` (Antigravity). A
   session that receives more events becomes active again.
 - The user request (`UserPromptSubmit`, `lastUserInput`) is stored as a `thought` of kind
