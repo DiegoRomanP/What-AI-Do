@@ -7,8 +7,9 @@ Works with **Claude Code**, **Codex CLI**, **Antigravity**, **Pi**, **OpenCode**
 ## What It Does
 
 - **Visualize every session:** thoughts, explored folders, file reads, git-style red/green diffs, tool calls, shell commands (with error status and duration), and linked subagent branches—exportable as real `.excalidraw` files.
-- **Capture passively across agents:** native hooks, extensions, and plugins record traces without blocking your agent or injecting context—even when the viewer server is stopped.
-- **Project-scoped or central storage:** Initialize a repo with `setup --scope project` to keep `.what-ai-do/config.json` and `.what-ai-do/traces.db` completely isolated inside the project (zero writes to `~/`). Without project scope, traces default to `~/.what-ai-do/traces.db`, always filtered by `workspaceRoot`.
+- **Capture passively across agents:** native hooks, extensions, and plugins send traces to the local server without injecting context or failing your agent. Capture needs a running server (see [Capture requirements](#capture-requirements)).
+- **Follow work live:** a tool call appears as a running node when it starts, and the same node updates when it finishes.
+- **Project-scoped or central storage:** Initialize a repo with `setup --scope project` to keep config and database in `.what-ai-do/` inside the project (setup writes nothing to `~/`). Without project scope, traces default to `~/.what-ai-do/traces.db`.
 - **Improve the project, not just habits:** neutral MCP tools deliver a redacted, <= 10 KB evidence brief to your agent, which inspects your code and submits a proposal for **human approval** before anything changes.
 
 ## Quick Start
@@ -35,13 +36,22 @@ mcp-what-ai-do doctor
 
 > **Tip:** To run without installing globally, clone the repo and use `bun install && bun run build:web && bun run dev`. Note that `setup` warns if invoked from a temporary `bunx` cache path because hooks require stable absolute paths.
 
+## Capture Requirements
+
+Hooks, extensions, and plugins send events over HTTP to `WHAT_AI_DO_URL` (default `http://127.0.0.1:4317`). Two consequences:
+
+- **A server must be listening.** Run `mcp-what-ai-do serve`, or let your agent start the `--stdio` MCP server, which also opens the HTTP port unless you pass `--no-http`. Events sent while nothing is listening are lost: there is no on-disk queue, and the agent sees no error.
+- **The listening server decides the database.** Events are stored in the database that server opened, not in the one of the project where the hook ran. If two projects share port 4317, the first server to bind it receives the traces of both. To keep them apart, give each project its own `--port` and set a matching `WHAT_AI_DO_URL` for its agent.
+
 ## Provider Support Matrix
 
 One idempotent command merges MCP config, capture hooks, and skills without overwriting existing settings (backups saved as `.bak`, atomic writes, `--dry-run`, and `--remove` supported):
 
 ```bash
-mcp-what-ai-do setup --provider <claude|codex|antigravity|pi|opencode|all> --scope <user|project> [--dry-run] [--remove]
+mcp-what-ai-do setup --provider <claude|codex|antigravity|pi|opencode|generic|all> --scope <user|project> [--dry-run] [--remove]
 ```
+
+Without `--scope`, setup uses `project`. Without `--provider`, it targets the harnesses it detects.
 
 | Provider | MCP Config | Capture Mechanism | Skills Path | Known Limits |
 | --- | --- | --- | --- | --- |
@@ -93,18 +103,33 @@ Capture traces ──► prepare_improvement (read-only, <= 10 KB brief)
 - **Strictly passive & zero workspace edits:** None of the **19 MCP tools** modifies files in your project or injects context into your agent. `list_sessions`, `get_session_events`, `get_session_graph`, `analyze_session_process`, `prepare_improvement`, and `list_proposals` are read-only.
 - **Secret redaction:** Sensitive paths (`.env*`, `*.pem`, `*.key`, `id_rsa*`, `*secret*`, `*credentials*`), binary files, and files > 512 KB are skipped. Secret tokens (`sk-...`, `ghp_...`, `AKIA...`, `Bearer ...`, private keys) are replaced with `[REDACTED]`.
 - **Untrusted-data boundary:** Trace excerpts inside `prepare_improvement` briefs are bounded, redacted, and explicitly marked as untrusted data rather than instructions.
-- **No tokens in third-party configs:** Adapters read `WHAT_AI_DO_TOKEN` or `~/.what-ai-do/token` (`0600`). Authenticated tunnels (`bun run tunnel`) protect `/mcp`, `/api/*`, SSE streams, and the viewer with a Bearer token and `HttpOnly; SameSite=Lax` cookie.
+- **Tokens:** `setup` never writes tokens into agent configs. Adapters read `WHAT_AI_DO_TOKEN`, then the `token` file (`0600`) in `WHAT_AI_DO_HOME`, the project's `.what-ai-do/`, or `~/.what-ai-do/`. The older `install claude` command is an exception: if `--token` or `WHAT_AI_DO_TOKEN` is set, it writes the token in plain text into the hook command in `settings.json`. Use `setup` instead. Authenticated tunnels (`bun run tunnel`) protect `/mcp`, `/api/*`, SSE streams, and the viewer with a Bearer token and `HttpOnly; SameSite=Lax` cookie.
 
 ## CLI Reference
 
 | Command | Purpose |
 | --- | --- |
-| `mcp-what-ai-do setup [--provider ...] [--scope user\|project] [--dry-run] [--remove]` | Install or remove MCP config, hooks, and skills (alias: `install`) |
-| `mcp-what-ai-do serve [--port 4317] [--db PATH]` | Start the local HTTP viewer, REST API, and Streamable HTTP `/mcp` |
+| `mcp-what-ai-do setup [--provider ...] [--scope user\|project] [--dry-run] [--remove]` | Install or remove MCP config, hooks, and skills |
+| `mcp-what-ai-do install <pi\|claude\|opencode\|all>` | Older installer, kept for compatibility; prefer `setup` |
+| `mcp-what-ai-do serve [--port 4317] [--host 127.0.0.1] [--db PATH] [--token TOKEN] [--watch DIR]` | Start the local HTTP viewer, REST API, and Streamable HTTP `/mcp` |
 | `mcp-what-ai-do --stdio [--no-http] [--db PATH]` | Run the MCP server over stdio (shares SQLite via WAL) |
-| `mcp-what-ai-do doctor [--url URL] [--project DIR] [--smoke] [--json]` | Run core + harness verification pipeline; `--smoke` executes an isolated temp-dir read/delegate capture check |
+| `mcp-what-ai-do doctor [--url URL] [--project DIR] [--smoke] [--json]` | Run core + harness verification pipeline; `--smoke` checks storage with a read and a delegated write in a temp directory, without exercising the agent's hooks |
 | `mcp-what-ai-do proposals list\|approve\|reject [--workspace DIR] [--id ID]` | Review and decide on improvement proposals from the terminal |
 | `mcp-what-ai-do wad detect\|install\|analyze\|evaluate\|doctor` | Project-scoped WAD analysis, learning ledger, 9-check evaluator, and `wad:doctor` live session verification (`--verify-session`) |
+
+### Environment Variables
+
+Command-line flags take precedence over these variables.
+
+| Variable | Purpose |
+| --- | --- |
+| `WHAT_AI_DO_HOME` | Directory for the database and token file |
+| `WHAT_AI_DO_DB` | Database path; takes precedence over `WHAT_AI_DO_HOME` |
+| `WHAT_AI_DO_URL` | Server that hooks send events to, and that `doctor` checks |
+| `WHAT_AI_DO_TOKEN` | Bearer token for the server and the adapters |
+| `WHAT_AI_DO_HOST`, `WHAT_AI_DO_PORT` | Address the server binds to |
+| `WHAT_AI_DO_PUBLIC_URL` | Base URL used in viewer links |
+| `WHAT_AI_DO_WATCH` | Directory to watch for file edits (`serve` and the tunnel) |
 
 ### Remote Access (Cloudflare Quick Tunnel)
 
@@ -112,7 +137,9 @@ Capture traces ──► prepare_improvement (read-only, <= 10 KB brief)
 bun run tunnel
 ```
 
-Starts an authenticated local server behind a temporary `trycloudflare.com` URL and prints ready-to-use viewer and Streamable HTTP `/mcp` connection details.
+Starts an authenticated local server behind a temporary `trycloudflare.com` URL and prints ready-to-use viewer and Streamable HTTP `/mcp` connection details. It requires `cloudflared`. The token changes on every launch unless you pass `--persist-token`.
+
+Quick Tunnels do not support SSE, so the remote viewer does not update live. Use the local viewer for that.
 
 ### Deleting Stored Traces
 
@@ -139,6 +166,7 @@ bun run sandbox:init
 - [Backend Architecture](.docs/backend/ARCHITECTURE.md) — MCP/HTTP protocol, auth, `doctor`, and 19-tool reference
 - [Providers & Harness Architecture](.docs/backend/PROVIDERS.md) — `HarnessAdapter`, `HarnessRegistry`, `VerificationCheck` pipeline, `wad:doctor`, and TCK
 - [Improvement Loop](.docs/backend/IMPROVEMENT_LOOP.md) — Proposal schema, 10 KB brief budget, transitions, and REST routes
+- [Live Activity](.docs/frontend/LIVE_ACTIVITY.md) — Running and interrupted events, streams, and refresh
 - [Improve Panel](.docs/frontend/IMPROVE_PANEL.md) — Viewer UI, evidence highlighting, accessibility, and sync
 - [Delete UX](.docs/frontend/DELETE_UX.md) — Confirmation dialogs, toasts, and session actions
 

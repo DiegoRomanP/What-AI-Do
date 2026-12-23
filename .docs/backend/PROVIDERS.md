@@ -19,7 +19,7 @@ All agent integrations implement `HarnessAdapter` (`src/harness/types.ts`), regi
 
 1. Add its normalizer in `src/providers/<id>/normalize.ts` (if it uses lifecycle hooks).
 2. Create `src/harness/adapters/<id>.ts` implementing `HarnessAdapter` using `src/infra/*`.
-3. Register it in `src/harness/adapters/index.ts` and add its ID to `HarnessId` / `CONCRETE_HARNESS_IDS`.
+3. Register it in `src/harness/adapters/index.ts` and add its ID in the places listed in [CONTRIBUTING.md](../../CONTRIBUTING.md#adding-a-provider).
 4. Run `bun test ./tests/harness-contract.tck.ts` to verify isolation, idempotency, clean removal, `inspect()`, and `verify()` contracts automatically.
 
 ## Supported Harnesses
@@ -36,12 +36,13 @@ All agent integrations implement `HarnessAdapter` (`src/harness/types.ts`), regi
 ## Project-First Storage & Detection
 
 - `src/paths.ts` resolves storage in order: `WHAT_AI_DO_HOME` env override → `<projectRoot>/.what-ai-do/` (when `scope: "project"` or `.what-ai-do/{config.json,traces.db}` exists) → `~/.what-ai-do/`.
-- `setup --scope project` writes `<projectRoot>/.what-ai-do/config.json`, passes `--db <projectRoot>/.what-ai-do/traces.db` to every project MCP entry, installs `wad-improve`, `wad-review`, and `wad-doctor` skills, and writes zero files under `$HOME`.
+- `setup --scope project` writes `<projectRoot>/.what-ai-do/config.json`, passes `--db <projectRoot>/.what-ai-do/traces.db` to every project MCP entry, installs `wad-improve`, `wad-review`, and `wad-doctor` skills, and writes zero files under `$HOME`. The generic harness gets a printed snippet without `--db`.
+- Project scope sets the database of the MCP server, not the destination of the hooks. Hooks post to `WHAT_AI_DO_URL`, and the server listening there stores the events in its own database (see "Capture path" in `ARCHITECTURE.md`).
 - `detectHarness()` checks active harness env vars first, then project-local markers (`cwd`), and keeps user-home markers separate so `--scope project` never pulls in unrelated harnesses from `~/`.
 - Antigravity project hooks use top-level named key `"what-ai-do"` (`PreToolUse`/`PostToolUse` matcher-wrapped, `Stop` flat array). OpenCode plugins use `.opencode/plugins/` (plural). Codex hooks live exclusively in `.codex/hooks.json`.
 
 ## Verification & `wad:doctor`
 
 - `doctor` executes core probes (`/health`, HTTP/stdio MCP handshakes, hook token) plus each adapter's `verify(ctx)` checks through `runVerificationPipeline`.
-- `doctor --smoke` (and `wad doctor --smoke`) runs an isolated probe inside `/tmp/wad-smoke-*` performing a real file read and delegated write, verifies both events were persisted in `TraceStore`, cleans up the temp directory, and leaves `$HOME` and project files untouched.
-- `/wad:doctor` (`skills/wad-doctor/SKILL.md`) runs static diagnostics first and **asks explicit user confirmation** before executing the live `/tmp/wad-smoke-*` probe and checking capture via `wad doctor --verify-session <id>`.
+- `doctor --smoke` (and `wad doctor --smoke`) runs an isolated probe inside `/tmp/wad-smoke-*`: it reads a file, writes another from a child process, records both events directly in `TraceStore`, and checks that they were stored. It does not exercise the harness's hooks or HTTP ingest, so a pass does not prove that live capture works. It cleans up the temp directory and leaves `$HOME` and project files untouched.
+- `/wad:doctor` (`skills/wad-doctor/SKILL.md`) runs static diagnostics first and **asks explicit user confirmation** before executing the live `/tmp/wad-smoke-*` probe and checking capture via `wad doctor --verify-session <id>`. This is the check that covers the agent's own hooks.
