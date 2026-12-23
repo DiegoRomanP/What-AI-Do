@@ -588,6 +588,7 @@ export class GraphCanvas {
           e.preventDefault();
           e.stopPropagation();
           this.toggleBranch(branch.id);
+          this.viewport.querySelector<SVGGElement>(`.branch-frame[data-branch-id="${CSS.escape(branch.id)}"]`)?.focus();
         }
       });
 
