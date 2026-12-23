@@ -38,4 +38,3 @@ The logo comes from the event source, not the model, so a subagent can differ fr
 
 - Sessions stored before this view have no agent sentences and no subagent links; command rules still apply to them.
 - Identical consecutive requests are stored once.
-- Finding titles in the **Mejorar** panel come from `src/wad` and are in English.

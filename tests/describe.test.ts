@@ -109,6 +109,13 @@ describe("describeEvent", () => {
     expect(described.sentence).toBe(sentence);
   });
 
+  test("names the server and tool of an Antigravity MCP call", () => {
+    const call = describeEvent(
+      event("tool_call", { toolName: "call_mcp_tool", args: { ServerName: "engram", ToolName: "mem_search" }, status: "ok" }),
+    );
+    expect(call).toMatchObject({ category: "explore", sentence: "Usó engram: mem_search" });
+  });
+
   test("tolerates payloads that only carry a type", () => {
     const types: EventType[] = ["command", "file_read", "file_edit", "explore", "tool_call", "subagent", "thought"];
     for (const type of types) {

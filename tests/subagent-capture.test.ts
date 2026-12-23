@@ -313,7 +313,7 @@ describe("hook capture", () => {
         agentName: "antigravity-subagent",
         agentType: "subagent",
       });
-      expect(session?.title).toStartWith("Subagent · Antigravity · ");
+      expect(session?.title).toStartWith("Subagente · Antigravity · ");
       expect(store.getSessionEvents(CHILD_A).map((e) => e.source)).toEqual([
         "antigravity-hook",
         "antigravity-hook",

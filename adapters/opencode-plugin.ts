@@ -144,7 +144,7 @@ export function handleOpencodeSessionEvent(
 
     const cwd = options.cwd ?? process.cwd();
     const agentLabel = agent ?? "subagent";
-    const childTitle = `Subagent · ${agentLabel} · ${title ?? basename(cwd)}`;
+    const childTitle = `Subagente · ${agentLabel} · ${title ?? basename(cwd)}`;
     queueFor(options).post("/api/sessions", {
       id,
       title: childTitle,

@@ -219,7 +219,12 @@ function describeByType(event: TraceEvent): ActionDescription {
     case "command":
       return describeCommand(String((event.payload as CommandPayload).command ?? ""));
     case "tool_call": {
-      const toolName = String((event.payload as ToolCallPayload).toolName ?? "herramienta");
+      const { toolName: rawName, args } = event.payload as ToolCallPayload;
+      const { ServerName, ToolName } = (args ?? {}) as { ServerName?: unknown; ToolName?: unknown };
+      const toolName =
+        rawName === "call_mcp_tool" && typeof ServerName === "string" && typeof ToolName === "string"
+          ? `mcp__${ServerName}__${ToolName}`
+          : String(rawName ?? "herramienta");
       const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
       return {
         category: toolCategory(toolName),

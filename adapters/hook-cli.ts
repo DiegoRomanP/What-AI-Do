@@ -182,7 +182,7 @@ function buildSessionMeta(
       (typeof payload.agent_id === "string" && payload.agent_id.trim()) ||
       (provider === "claude" ? "subagent" : normalized.sessionId);
     return {
-      title: `Subagent · ${declaredType || label.titlePrefix} · ${basename(root)}`,
+      title: `Subagente · ${declaredType || label.titlePrefix} · ${basename(root)}`,
       agentName: `${provider}-${agentType}`,
       workspaceRoot: root,
       source: eventSource,

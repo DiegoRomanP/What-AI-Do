@@ -140,7 +140,7 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
   let currentTurn = 0;
   let sessionMeta: BridgeSessionMeta = isSubagent
     ? {
-        title: `Subagent · ${basename(process.cwd())}`,
+        title: `Subagente · ${basename(process.cwd())}`,
         agentName: "pi-subagent",
         workspaceRoot: process.cwd(),
         parentSessionId,
@@ -185,7 +185,7 @@ export default function piBridgeExtension(pi: PiExtensionLike): void {
           sessionIdResolved = true;
         }
         sessionMeta = {
-          title: `Subagent · ${basename(cwd)}`,
+          title: `Subagente · ${basename(cwd)}`,
           agentName: "pi-subagent",
           model: modelObj?.id ?? modelObj?.name,
           workspaceRoot: cwd,
