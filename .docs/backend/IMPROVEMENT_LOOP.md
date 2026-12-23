@@ -4,11 +4,11 @@ The server supplies verified facts from SQLite; the user's MCP agent reads the r
 
 ## Data Model
 
-Table `proposals` in `~/.what-ai-do/traces.db` (or `WHAT_AI_DO_HOME/traces.db` / `--db`). Schema and transitions live in `src/improvement/schema.ts`.
+Table `proposals` in the active trace database: `<projectRoot>/.what-ai-do/traces.db` with project scope, `~/.what-ai-do/traces.db` otherwise. `--db`, `WHAT_AI_DO_DB`, and `WHAT_AI_DO_HOME` override it. Schema and transitions live in `src/improvement/schema.ts`.
 
 States: `proposed -> approved -> applied -> verified`, or `rejected`.
 
-- **Human-only transitions:** `approve`, `reject` (viewer `PATCH /api/proposals/:id` or CLI `proposals approve|reject`).
+- **Human-only transitions:** `proposed -> approved`, and `rejected` from `proposed`, `approved`, or `applied` (viewer `PATCH /api/proposals/:id` or CLI `proposals approve|reject`).
 - **Agent-only transitions:** `approved -> applied -> verified` (MCP `update_proposal`).
 
 ## MCP Tools & Budget

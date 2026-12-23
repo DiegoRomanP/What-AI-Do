@@ -1,15 +1,51 @@
 # Backend Architecture: MCP, Auth, Diagnostics & WAD
 
-This document describes the server-side behavior added/updated by the MCP hardening,
-delete UX, and WAD hardening work.
+This document describes the server: transports, authentication, event storage, REST API,
+diagnostics, and the WAD engine.
 
 ## Transports
 
-- **Stdio (default for Pi)**: `bun run src/cli.ts --stdio [--no-http]` creates the MCP
-  server over `StdioServerTransport` and shares `.what-ai-do/traces.db` through SQLite WAL.
-  No daemon, tunnel, or token is required.
+- **Stdio (what `setup` configures)**: `bun run src/cli.ts --stdio [--no-http] [--db PATH]` creates
+  the MCP server over `StdioServerTransport` and shares the database through SQLite WAL.
+  Unless `--no-http` is passed, it also tries to open the HTTP server. If another process
+  already owns the port, it continues with stdio only.
 - **Streamable HTTP**: `POST /mcp` on the local server (`bun run dev`) or tunnel
   (`bun run tunnel`). Session state is tracked through `mcp-session-id`.
+
+## Capture path
+
+`adapters/hook-cli.ts`, `adapters/pi-bridge.ts`, and `adapters/opencode-plugin.ts` post events to
+`POST /api/ingest` at `WHAT_AI_DO_URL` (default `http://127.0.0.1:4317`). They never open SQLite.
+
+- Network errors and HTTP errors such as `401` are ignored so the agent is never interrupted.
+  Events sent while no server is listening are lost; there is no on-disk queue.
+- The server writes to the database it opened at startup, whatever project the event came from.
+  `workspaceRoot` is stored with each session and is what separates projects in a shared database.
+- Adapters look for the token in `WHAT_AI_DO_TOKEN`, then in the `token` file of
+  `WHAT_AI_DO_HOME`, `<projectRoot>/.what-ai-do/` (if that project has a config or database),
+  and `~/.what-ai-do/`.
+
+## Event lifecycle
+
+`events.state` is `running`, `interrupted`, or null (finished). The column was added with an
+additive migration, so rows from older databases count as finished. Rules in `src/store/sqlite.ts`:
+
+- A start event is stored as `running`. `/api/ingest` skips starts without a `toolCallId`,
+  because they could not be paired with their result.
+- The result updates the running row with the same session and `toolCallId`. It keeps `id`,
+  `seq`, and `timestamp`, and replaces type, payload, and duration.
+- A start that arrives after its result is discarded.
+- `event_count` increases on insert. Edited files, additions, and deletions count only on finish.
+- If the watcher already recorded the same content within 2 seconds, the running row is
+  removed and the watcher's event is kept.
+- `POST /api/sessions/:id/interrupt` and ending a session turn the remaining `running` rows into
+  `interrupted`.
+
+The analyzer and `prepare_improvement` ignore events that have a state.
+
+Other processes, such as a second stdio server, write to SQLite without going through this
+server's `TraceBus`. While at least one SSE client is connected, `src/store/externalChanges.ts` polls
+`PRAGMA data_version` every 500 ms and publishes `session_updated` when it changes.
 
 ## MCP protocol & authentication contract
 
@@ -35,12 +71,16 @@ delete UX, and WAD hardening work.
 
 ## Token handling, tunnel & install
 
-- `scripts/tunnel.ts` resolves the token in this order: `--token`, `WHAT_AI_DO_TOKEN`,
-  persisted `.what-ai-do/token`, or a generated token. `--persist-token` writes the token
-  with `0600` permissions so it can be reused instead of rotating per launch. The banner
+- `scripts/tunnel.ts` resolves the token in this order: `--token`, `WHAT_AI_DO_TOKEN`, the
+  token file (only with `--persist-token`), or a generated token. `--persist-token` stores it
+  with `0600` permissions in the active data directory, where the hooks look for it. Without the
+  flag, the generated token changes on every launch and hooks need `WHAT_AI_DO_TOKEN`. The banner
   prints a `pi-mcp-adapter` v7 configuration with `auth: "bearer"` and
   `bearerTokenEnv: "WHAT_AI_DO_TOKEN"` rather than embedding secrets.
-- `src/install.ts` `installForPlatform("pi", opts)` supports:
+- `setup` delegates to each `HarnessAdapter` (see `PROVIDERS.md`) and never writes tokens.
+- The older `install <pi|claude|opencode|all>` command uses `installForPlatform`. `install claude`
+  writes `WHAT_AI_DO_TOKEN` in plain text into the hook command when `--token` or that variable
+  is set. `installForPlatform("pi", opts)` supports:
   - `--mcp` and `--transport stdio|http`
   - `stdio`: writes/merges `.pi/mcp.json` (project scope) or `~/.pi/agent/mcp.json` with
     `{"command":"bun","args":["run","<abs>/src/cli.ts","--stdio"]}`.
@@ -50,15 +90,17 @@ delete UX, and WAD hardening work.
 
 ## Diagnostics (`doctor`)
 
-`src/server/doctor.ts`, exposed as `bun run src/cli.ts doctor [--url URL] [--token TOKEN] [--project DIR] [--json]`:
+`src/server/doctor.ts`, exposed as `bun run src/cli.ts doctor [--url URL] [--token TOKEN] [--project DIR] [--db PATH] [--smoke] [--keep] [--json]`:
 
 1. Checks `/health` and reports whether the server requires auth.
 2. Runs a real MCP `initialize` + `tools/list` handshake over HTTP when reachable.
-3. Runs an isolated stdio handshake with a temporary/read-only database.
-4. Inspects `.pi/mcp.json` and `~/.pi/agent/mcp.json` for hardcoded tokens, conflicting
-   URLs, or HTTP configs missing `auth: "bearer"`.
-5. Reads `~/.pi/agent/mcp-cache.json` (read-only) to detect `discoveryFailed: true`.
-6. Reports `ok` / `warn` / `fail` per check with actionable guidance; exit code is
+3. If the server requires auth, checks that hooks can find a token.
+4. Runs an isolated stdio handshake with a temporary database.
+5. Runs every adapter's `verify()` through `runVerificationPipeline`. The Pi adapter checks its MCP
+   config for hardcoded tokens and missing `auth: "bearer"`, and its cache for
+   `discoveryFailed: true`.
+6. Lists each provider's status and last captured event, and flags legacy project databases.
+7. Reports `ok` / `warn` / `fail` per check with actionable guidance; exit code is
    non-zero only when a check fails.
 
 ## MCP tools (19 total)
@@ -86,19 +128,37 @@ Read-only WAD analysis tools:
 
 No MCP tool mutates the user's workspace or appends to agent context.
 
-## REST API additions
+## REST API
 
-Existing session/event deletion endpoints remain:
+All routes except `/health` require the token when the server has one.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /health` | Status, `authRequired`, and session count |
+| `GET /api/sessions`, `POST /api/sessions` | List the latest 100 sessions, or create one |
+| `POST /api/ingest` | Receive an event from an adapter; creates the session if needed |
+| `GET /api/sessions/:id/graph?layout=` | Compiled graph (`wrapped`, `horizontal`, or `vertical`) |
+| `GET /api/sessions/:id/events`, `GET /api/sessions/:id/events/:eventId` | Stored events |
+| `GET /api/sessions/:id/children` | Subagent sessions |
+| `GET /api/sessions/:id/export.excalidraw` | Excalidraw file |
+| `POST /api/sessions/:id/resolve-link` | Link a subagent session to the call that started it |
+| `POST /api/sessions/:id/interrupt`, `POST /api/sessions/:id/end` | Close running events, or the session |
+| `GET /api/stream`, `GET /api/sessions/:id/stream` | SSE for all sessions, or for one |
+
+Proposal routes are in `IMPROVEMENT_LOOP.md`.
+
+Deletion:
 
 - `DELETE /api/sessions/:id/events/:eventId`
 - `DELETE /api/sessions/:id`
 - `DELETE /api/sessions?confirm=all` (`400` without confirmation)
 
-Read-only authenticated analysis endpoints:
+Read-only analysis:
 
 - `GET /api/sessions/:id/analysis` — process analysis for one session including child
   subagents; `404` when the session does not exist.
-- `GET /api/wad/insights?last=5` — aggregated analysis of the last N sessions (bounded).
+- `GET /api/wad/insights?last=5` — aggregated analysis of the last N sessions (1–50, default 5).
+  Proposals from this route always target the `pi` platform.
 
 ## WAD engine (`src/wad/`)
 
@@ -131,6 +191,7 @@ Read-only authenticated analysis endpoints:
 - `bun run typecheck`
 - `bun run build:web`
 - `bun test`
+- `bun test ./tests/harness-contract.tck.ts` (not included in `bun test`)
 - `bun run src/cli.ts doctor --json`
 - `bun run src/cli.ts wad analyze --json`
 - `bun run src/cli.ts wad evaluate --project . --platform pi --json`
