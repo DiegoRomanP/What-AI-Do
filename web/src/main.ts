@@ -1,12 +1,20 @@
-import type { CompiledGraph, GraphNode, LayoutMode, TraceSession } from "../../src/graph/types";
+import type {
+  ActivityTree,
+  CompiledGraph,
+  LayoutMode,
+  TraceSession,
+} from "../../src/graph/types";
+import type { ConcreteHarnessId } from "../../src/harness/types";
+import { ActivityView, actionKey, statusLabel, type ActivityFilter } from "./activity";
 import { GraphCanvas } from "./canvas";
 import {
   confirmDestructiveAction,
   httpErrorMessage,
   showToast,
 } from "./confirmDialog";
+import { harnessLogo, harnessName } from "./harnessLogo";
 import { ImproveDrawer } from "./improve";
-import { InspectorDrawer } from "./inspector";
+import { InspectorDrawer, targetFromNode, type InspectorTarget } from "./inspector";
 
 const sessionSelect = document.getElementById("session-select") as HTMLSelectElement;
 const deleteSessionBtn = document.getElementById("delete-session-btn") as HTMLButtonElement | null;
@@ -16,17 +24,26 @@ const liveLabel = document.getElementById("live-label") as HTMLElement;
 const canvasStage = document.getElementById("canvas-stage") as HTMLElement;
 const graphSvg = document.getElementById("graph-svg") as unknown as SVGSVGElement;
 const emptyState = document.getElementById("empty-state") as HTMLElement;
+const activityPanel = document.getElementById("activity-panel") as HTMLElement;
+const graphControls = document.getElementById("graph-controls") as HTMLElement;
+const sessionHeader = document.getElementById("session-header") as HTMLElement;
+const viewTabs = [...document.querySelectorAll<HTMLButtonElement>("#view-tabs [data-view]")];
 const statsBar = document.getElementById("stats-bar") as HTMLElement;
 const zoomLabel = document.getElementById("zoom-label") as HTMLElement;
 const inspectorEl = document.getElementById("inspector") as HTMLElement;
 const improvePanelEl = document.getElementById("improve-panel") as HTMLElement | null;
 const improveBtn = document.getElementById("improve-btn") as HTMLButtonElement | null;
 
-let sessions: TraceSession[] = [];
+type SessionRow = TraceSession & { harness?: ConcreteHarnessId };
+type ViewName = "activity" | "graph";
+
+let sessions: SessionRow[] = [];
+let currentView: ViewName = "activity";
+let graphNeedsFit = true;
 let activeSessionId: string | null = null;
 let currentLayout: LayoutMode = "wrapped";
 let currentGraph: CompiledGraph | null = null;
-let selectedNodeId: string | null = null;
+let selectedKey: string | null = null;
 let sessionEventSource: EventSource | null = null;
 let sessionStreamSessionId: string | null = null;
 let globalEventSource: EventSource | null = null;
@@ -38,11 +55,15 @@ const inspector = new InspectorDrawer(
   inspectorEl,
   () => stepSelection(-1),
   () => stepSelection(1),
-  () => selectNode(null),
+  () => select(null),
 );
 
 const canvas = new GraphCanvas(canvasStage, graphSvg, zoomLabel, (node) => {
-  selectNode(node);
+  select(node && activeSessionId ? targetFromNode(node, activeSessionId) : null);
+});
+
+const activityView = new ActivityView(activityPanel, (action) => {
+  select({ ...action });
 });
 
 const improveDrawer = improvePanelEl
@@ -52,7 +73,10 @@ const improveDrawer = improvePanelEl
         workspaceRoot:
           sessions.find((s) => s.id === activeSessionId)?.workspaceRoot ?? "",
       }),
-      onHighlightEvents: (eventIds) => canvas.focusEventIds(eventIds),
+      onHighlightEvents: (eventIds) => {
+        showView("graph");
+        return canvas.focusEventIds(eventIds);
+      },
       onClearHighlights: () => canvas.clearHighlights(),
       onClose: () => {
         improveBtn?.setAttribute("aria-expanded", "false");
@@ -60,47 +84,90 @@ const improveDrawer = improvePanelEl
     })
   : null;
 
-function selectNode(node: GraphNode | null): void {
-  selectedNodeId = node?.id ?? null;
-  canvas.setSelectedNode(selectedNodeId);
-  if (node && activeSessionId) {
-    if (improveDrawer?.opened) {
-      improveDrawer.close();
-    }
-    void inspector.open(activeSessionId, node);
+function nodeForKey(key: string | null) {
+  return currentGraph?.nodes.find((node) =>
+    node.eventIds.some((id) => `${node.sessionId ?? activeSessionId}:${id}` === key),
+  );
+}
+
+function highlight(key: string | null): void {
+  selectedKey = key;
+  canvas.setSelectedNode(nodeForKey(key)?.id ?? null);
+  activityView.setSelected(key);
+}
+
+function select(target: InspectorTarget | null): void {
+  highlight(target ? `${target.sessionId}:${target.primaryEventId || target.number}` : null);
+  if (target) {
+    if (improveDrawer?.opened) improveDrawer.close();
+    void inspector.open(target);
   } else {
     inspector.close();
   }
 }
 
+function showView(view: ViewName): void {
+  currentView = view;
+  for (const tab of viewTabs) {
+    const selected = tab.dataset.view === view;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+  }
+  activityPanel.classList.toggle("hidden", view !== "activity");
+  canvasStage.classList.toggle("hidden", view !== "graph");
+  graphControls.classList.toggle("hidden", view !== "graph");
+  if (view === "graph" && graphNeedsFit && currentGraph) {
+    canvas.fitToView();
+    graphNeedsFit = false;
+  }
+}
+
 function stepSelection(delta: number): void {
-  if (!currentGraph || currentGraph.nodes.length === 0) return;
-  const idx = currentGraph.nodes.findIndex((n) => n.id === selectedNodeId);
-  const nextIdx =
-    idx === -1
-      ? 0
-      : (idx + delta + currentGraph.nodes.length) % currentGraph.nodes.length;
-  selectNode(currentGraph.nodes[nextIdx]);
+  if (currentView === "activity") {
+    const action = activityView.step(delta);
+    if (action) select({ ...action });
+    return;
+  }
+  const nodes = currentGraph?.nodes ?? [];
+  if (nodes.length === 0 || !activeSessionId) return;
+  const idx = nodes.findIndex((n) => n.id === nodeForKey(selectedKey)?.id);
+  const nextIdx = idx === -1 ? 0 : (idx + delta + nodes.length) % nodes.length;
+  select(targetFromNode(nodes[nextIdx], activeSessionId));
+}
+
+function renderSessionHeader(): void {
+  const session = sessions.find((s) => s.id === activeSessionId);
+  if (!session) {
+    sessionHeader.replaceChildren();
+    return;
+  }
+  const project = session.workspaceRoot?.split("/").filter(Boolean).pop();
+  const name = document.createElement("span");
+  name.textContent = [harnessName(session.harness), session.model, project].filter(Boolean).join(" · ");
+  const status = document.createElement("span");
+  status.className = `session-state status-${session.status}`;
+  status.textContent = statusLabel(session.status, session.updatedAt);
+  sessionHeader.replaceChildren(harnessLogo(session.harness), name, status);
 }
 
 function renderStats(graph: CompiledGraph | null): void {
   if (!graph) {
-    statsBar.innerHTML = "No active trace selected";
+    statsBar.innerHTML = "Ninguna sesión seleccionada";
     return;
   }
   const s = graph.summary;
   const subagents =
     s.subagents > 0
-      ? `<span>· ${s.subagents} ${s.subagents === 1 ? "subagent" : "subagents"}</span>`
+      ? `<span>· ${s.subagents} ${s.subagents === 1 ? "subagente" : "subagentes"}</span>`
       : "";
   statsBar.innerHTML =
-    `<span>${s.totalNodes} nodes (${s.totalEvents} events)</span>` +
-    `<span>· ${s.foldersExplored} explore</span>` +
-    `<span>· ${s.filesRead} reads</span>` +
-    `<span>· ${s.filesEdited} edits</span>` +
+    `<span>${s.totalNodes} nodos (${s.totalEvents} eventos)</span>` +
+    `<span>· ${s.foldersExplored} exploraciones</span>` +
+    `<span>· ${s.filesRead} lecturas</span>` +
+    `<span>· ${s.filesEdited} ediciones</span>` +
     `<span class="stat-add">+${s.totalAdditions}</span>` +
     `<span class="stat-del">−${s.totalDeletions}</span>` +
-    `<span>· ${s.commandsRun} cmds</span>` +
+    `<span>· ${s.commandsRun} comandos</span>` +
     subagents;
 }
 
@@ -110,7 +177,7 @@ function renderSessionOptions(): void {
   if (sessions.length === 0) {
     const opt = document.createElement("option");
     opt.value = "";
-    opt.textContent = "No trace sessions yet";
+    opt.textContent = "Aún no hay sesiones";
     sessionSelect.appendChild(opt);
     return;
   }
@@ -120,7 +187,7 @@ function renderSessionOptions(): void {
     const dot = s.status === "active" ? "● " : "○ ";
     const isChild = Boolean(s.parentSessionId);
     const prefix = isChild ? "↳ " : "";
-    const suffix = isChild ? " [subagent]" : "";
+    const suffix = isChild ? " [subagente]" : "";
     opt.textContent = `${prefix}${dot}${s.title} (${s.agentName} · ${s.eventCount})${suffix}`;
     if (s.id === activeSessionId) opt.selected = true;
     sessionSelect.appendChild(opt);
@@ -130,7 +197,7 @@ function renderSessionOptions(): void {
 async function fetchSessions(): Promise<void> {
   const res = await fetch("/api/sessions");
   if (!res.ok) return;
-  const data = (await res.json()) as { sessions: TraceSession[] };
+  const data = (await res.json()) as { sessions: SessionRow[] };
   sessions = data.sessions;
   const previousActive = activeSessionId;
 
@@ -148,7 +215,8 @@ async function fetchSessions(): Promise<void> {
     }
   }
   if (activeSessionId !== previousActive) {
-    selectNode(null);
+    select(null);
+    graphNeedsFit = true;
     if (activeSessionId) {
       const url = new URL(window.location.href);
       url.searchParams.set("session", activeSessionId);
@@ -166,24 +234,39 @@ async function fetchSessions(): Promise<void> {
     }
   }
   renderSessionOptions();
+  renderSessionHeader();
 }
 
-async function loadGraph(autoFit = false): Promise<void> {
-  if (!activeSessionId) {
-    currentGraph = null;
-    canvas.setGraph(null);
-    emptyState.classList.remove("hidden");
-    renderStats(null);
+function clearViews(): void {
+  currentGraph = null;
+  canvas.setGraph(null);
+  activityView.setTree(null);
+  emptyState.classList.remove("hidden");
+  renderStats(null);
+  renderSessionHeader();
+}
+
+async function loadViews(autoFit = false): Promise<void> {
+  const sessionId = activeSessionId;
+  if (!sessionId) {
+    clearViews();
     return;
   }
-  const res = await fetch(
-    `/api/sessions/${encodeURIComponent(activeSessionId)}/graph?layout=${currentLayout}`,
-  );
-  if (!res.ok) return;
-  const graph = (await res.json()) as CompiledGraph;
+  const base = `/api/sessions/${encodeURIComponent(sessionId)}`;
+  const [graphRes, activityRes] = await Promise.all([
+    fetch(`${base}/graph?layout=${currentLayout}`),
+    fetch(`${base}/activity`),
+  ]);
+  if (!graphRes.ok || !activityRes.ok || sessionId !== activeSessionId) return;
+  const graph = (await graphRes.json()) as CompiledGraph;
+  const activity = (await activityRes.json()) as ActivityTree;
   currentGraph = graph;
   emptyState.classList.toggle("hidden", graph.nodes.length > 0);
-  canvas.setGraph(graph, autoFit);
+  if (autoFit) graphNeedsFit = true;
+  const fit = graphNeedsFit && currentView === "graph";
+  canvas.setGraph(graph, fit);
+  if (fit) graphNeedsFit = false;
+  activityView.setTree(activity);
   renderStats(graph);
 
   const hasRunning = graph.nodes.some((n) => n.state === "running");
@@ -196,12 +279,8 @@ async function loadGraph(autoFit = false): Promise<void> {
     runningTicker = null;
   }
 
-  // Keep selected node drawer in sync if still present
-  if (selectedNodeId) {
-    const stillThere = graph.nodes.find((n) => n.id === selectedNodeId);
-    if (!stillThere) {
-      selectNode(null);
-    }
+  if (selectedKey && !activityView.find(selectedKey) && !nodeForKey(selectedKey)) {
+    select(null);
   }
 }
 
@@ -213,7 +292,7 @@ function scheduleRefresh(): void {
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     void fetchSessions()
-      .then(() => loadGraph(false))
+      .then(() => loadViews(false))
       .finally(() => {
         if (refreshPending) {
           refreshPending = false;
@@ -232,14 +311,14 @@ function connectSessionStream(sessionId: string): void {
   const es = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/stream`);
   es.addEventListener("open", () => {
     livePill.classList.add("connected");
-    liveLabel.textContent = "Live";
+    liveLabel.textContent = "En vivo";
   });
   es.addEventListener("trace", () => {
     scheduleRefresh();
   });
   es.addEventListener("error", () => {
     livePill.classList.remove("connected");
-    liveLabel.textContent = "Reconnecting";
+    liveLabel.textContent = "Reconectando";
   });
   sessionEventSource = es;
 }
@@ -251,7 +330,7 @@ function connectGlobalStream(): void {
   const es = new EventSource("/api/stream");
   es.addEventListener("open", () => {
     livePill.classList.add("connected");
-    liveLabel.textContent = "Live";
+    liveLabel.textContent = "En vivo";
   });
   es.addEventListener("session_created", async (ev) => {
     try {
@@ -261,7 +340,7 @@ function connectGlobalStream(): void {
         activeSessionId = parsed.sessionId;
         renderSessionOptions();
         connectSessionStream(activeSessionId);
-        await loadGraph(true);
+        await loadViews(true);
       }
     } catch {
       scheduleRefresh();
@@ -286,68 +365,59 @@ async function deleteInteraction(sessionId: string, eventId: string): Promise<vo
       { method: "DELETE" },
     );
   } catch {
-    throw new Error("Couldn't reach the server to delete the interaction.");
+    throw new Error("No se pudo contactar con el servidor para eliminar la interacción.");
   }
   if (!res.ok) {
-    throw new Error(await httpErrorMessage(res, "Deleting interaction"));
+    throw new Error(await httpErrorMessage(res, "Eliminar la interacción"));
   }
 }
 
 async function refreshAfterEventDeletion(
   loc: { sessionId: string; eventId: string },
-  node: GraphNode,
+  target: InspectorTarget,
 ): Promise<void> {
-  const deletedIndex = node.eventIds.indexOf(loc.eventId);
-  const remaining = node.eventIds.filter((id) => id !== loc.eventId);
+  const deletedIndex = target.eventIds.indexOf(loc.eventId);
+  const remaining = target.eventIds.filter((id) => id !== loc.eventId);
   const nextEventId =
     remaining.length > 0
       ? remaining[Math.min(Math.max(deletedIndex, 0), remaining.length - 1)]
       : null;
 
   await fetchSessions();
-  await loadGraph(false);
+  await loadViews(false);
 
-  if (nextEventId && activeSessionId && currentGraph) {
-    const nextNode =
-      currentGraph.nodes.find((n) => n.eventIds.includes(nextEventId)) ??
-      currentGraph.nodes.find((n) => n.id === node.id);
-    if (nextNode) {
-      selectedNodeId = nextNode.id;
-      canvas.setSelectedNode(nextNode.id);
-      await inspector.open(loc.sessionId, nextNode, nextEventId);
-      return;
-    }
+  const node = nextEventId ? nodeForKey(`${loc.sessionId}:${nextEventId}`) : undefined;
+  if (node && activeSessionId) {
+    highlight(`${loc.sessionId}:${nextEventId}`);
+    await inspector.open(targetFromNode(node, activeSessionId), nextEventId!);
+    return;
   }
-
-  selectedNodeId = null;
-  canvas.setSelectedNode(null);
-  inspector.close();
+  select(null);
 }
 
 function deleteCurrentEvent(): void {
   const loc = inspector.getCurrentEventLocation();
-  const node = inspector.getCurrentNode();
-  if (!loc || !node) return;
+  const target = inspector.getCurrentTarget();
+  if (!loc || !target) return;
 
-  const index = node.eventIds.indexOf(loc.eventId);
+  const index = target.eventIds.indexOf(loc.eventId);
   const position =
-    node.eventIds.length > 1 && index >= 0
-      ? `Event ${index + 1} of ${node.eventIds.length} · `
+    target.eventIds.length > 1 && index >= 0
+      ? `Evento ${index + 1} de ${target.eventIds.length} · `
       : "";
-  const detail = `${position}#${node.stepNumber} · ${node.type}`;
 
   void confirmDestructiveAction({
-    title: "Delete this interaction?",
+    title: "¿Eliminar esta interacción?",
     description:
-      "This removes the logged interaction from the trace. This cannot be undone.",
-    detail,
-    confirmLabel: "Delete interaction",
-    busyLabel: "Deleting…",
+      "Se quitará esta interacción registrada de la traza. No se puede deshacer.",
+    detail: `${position}#${target.number} · ${target.sentence}`,
+    confirmLabel: "Eliminar interacción",
+    busyLabel: "Eliminando…",
     onConfirm: async () => {
       await deleteInteraction(loc.sessionId, loc.eventId);
       inspector.evictEvent(loc.sessionId, loc.eventId);
-      showToast("Interaction deleted.", "info");
-      await refreshAfterEventDeletion(loc, node);
+      showToast("Interacción eliminada.", "info");
+      await refreshAfterEventDeletion(loc, target);
     },
   });
 }
@@ -357,10 +427,10 @@ async function deleteSessionRequest(sessionId: string): Promise<void> {
   try {
     res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
   } catch {
-    throw new Error("Couldn't reach the server to delete the session.");
+    throw new Error("No se pudo contactar con el servidor para eliminar la sesión.");
   }
   if (!res.ok) {
-    throw new Error(await httpErrorMessage(res, "Deleting session"));
+    throw new Error(await httpErrorMessage(res, "Eliminar la sesión"));
   }
 }
 
@@ -385,28 +455,27 @@ function deleteActiveSession(): void {
   if (!activeSessionId) return;
   const sessionId = activeSessionId;
   const session = sessions.find((s) => s.id === sessionId);
-  const title = session?.title || "Untitled session";
+  const title = session?.title || "Sesión sin título";
   const children = countDescendantSessions(sessionId);
   const description =
     children > 0
-      ? `Delete "${title}", its ${children} child subagent ${children === 1 ? "session" : "sessions"}, and all interactions? This cannot be undone.`
-      : `Delete "${title}" and all interactions? This cannot be undone.`;
+      ? `¿Eliminar "${title}", sus ${children} ${children === 1 ? "sesión hija" : "sesiones hijas"} de subagentes y todas las interacciones? No se puede deshacer.`
+      : `¿Eliminar "${title}" y todas sus interacciones? No se puede deshacer.`;
   const detail = session
-    ? `${session.eventCount} ${session.eventCount === 1 ? "interaction" : "interactions"} · ${session.status}`
+    ? `${session.eventCount} ${session.eventCount === 1 ? "interacción" : "interacciones"} · ${statusLabel(session.status, session.updatedAt)}`
     : undefined;
 
   void confirmDestructiveAction({
-    title: "Delete active session?",
+    title: "¿Eliminar la sesión activa?",
     description,
     detail,
-    confirmLabel: "Delete session",
-    busyLabel: "Deleting…",
+    confirmLabel: "Eliminar sesión",
+    busyLabel: "Eliminando…",
     onConfirm: async () => {
       await deleteSessionRequest(sessionId);
-      showToast(`Deleted "${title}".`, "info");
+      showToast(`Se eliminó "${title}".`, "info");
       activeSessionId = null;
-      selectedNodeId = null;
-      inspector.close();
+      select(null);
       const url = new URL(window.location.href);
       url.searchParams.delete("session");
       window.history.replaceState({}, "", url.toString());
@@ -417,16 +486,13 @@ function deleteActiveSession(): void {
         nextUrl.searchParams.set("session", activeSessionId);
         window.history.replaceState({}, "", nextUrl.toString());
         connectSessionStream(activeSessionId);
-        await loadGraph(true);
+        await loadViews(true);
       } else {
         if (sessionEventSource) {
           sessionEventSource.close();
           sessionEventSource = null;
         }
-        currentGraph = null;
-        canvas.setGraph(null);
-        emptyState.classList.remove("hidden");
-        renderStats(null);
+        clearViews();
       }
     },
   });
@@ -436,30 +502,47 @@ function deleteActiveSession(): void {
 sessionSelect.addEventListener("change", async () => {
   activeSessionId = sessionSelect.value || null;
   if (deleteSessionBtn) deleteSessionBtn.disabled = !activeSessionId;
-  selectNode(null);
+  select(null);
+  renderSessionHeader();
   improveDrawer?.onContextChanged();
   if (activeSessionId) {
     const url = new URL(window.location.href);
     url.searchParams.set("session", activeSessionId);
     window.history.replaceState({}, "", url.toString());
     connectSessionStream(activeSessionId);
-    await loadGraph(true);
+    await loadViews(true);
   }
 });
 
 layoutSelect.addEventListener("change", async () => {
   currentLayout = layoutSelect.value as LayoutMode;
-  await loadGraph(true);
+  await loadViews(true);
 });
 
 document.getElementById("filter-chips")?.addEventListener("click", (e) => {
   const btn = (e.target as Element).closest<HTMLButtonElement>("[data-filter]");
   if (!btn) return;
-  const filter = btn.dataset.filter ?? "all";
-  document.querySelectorAll("#filter-chips .chip").forEach((c) => c.classList.remove("active"));
-  btn.classList.add("active");
+  const filter = (btn.dataset.filter ?? "all") as ActivityFilter;
+  document.querySelectorAll("#filter-chips .chip").forEach((chip) => {
+    chip.classList.toggle("active", chip === btn);
+    chip.setAttribute("aria-pressed", String(chip === btn));
+  });
   canvas.setFilter(filter);
+  activityView.setFilter(filter);
 });
+
+for (const tab of viewTabs) {
+  tab.addEventListener("click", () => showView(tab.dataset.view as ViewName));
+  tab.addEventListener("keydown", (e) => {
+    const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const next = viewTabs[(viewTabs.indexOf(tab) + step + viewTabs.length) % viewTabs.length];
+    showView(next.dataset.view as ViewName);
+    next.focus();
+  });
+}
 
 document.getElementById("zoom-in")?.addEventListener("click", () => canvas.zoomBy(1.2));
 document.getElementById("zoom-out")?.addEventListener("click", () => canvas.zoomBy(0.82));
@@ -471,7 +554,7 @@ deleteSessionBtn?.addEventListener("click", deleteActiveSession);
 improveBtn?.addEventListener("click", () => {
   if (!improveDrawer) return;
   if (!improveDrawer.opened) {
-    selectNode(null);
+    select(null);
   }
   improveDrawer.toggle(improveBtn);
   improveBtn.setAttribute("aria-expanded", String(improveDrawer.opened));
@@ -490,11 +573,11 @@ window.addEventListener("keydown", (e) => {
     if (improveDrawer?.opened) {
       improveDrawer.close();
     } else {
-      selectNode(null);
+      select(null);
     }
   } else if (e.key === "ArrowRight" && !improveDrawer?.opened) stepSelection(1);
   else if (e.key === "ArrowLeft" && !improveDrawer?.opened) stepSelection(-1);
-  else if (e.key.toLowerCase() === "f") canvas.fitToView();
+  else if (e.key.toLowerCase() === "f" && currentView === "graph") canvas.fitToView();
 });
 
 // Boot
@@ -503,11 +586,11 @@ async function boot(): Promise<void> {
   await fetchSessions();
   if (activeSessionId) {
     if (sessionStreamSessionId !== activeSessionId) connectSessionStream(activeSessionId);
-    await loadGraph(true);
+    await loadViews(true);
   } else {
-    emptyState.classList.remove("hidden");
-    renderStats(null);
+    clearViews();
   }
+  setInterval(renderSessionHeader, 30_000);
 }
 
 void boot();

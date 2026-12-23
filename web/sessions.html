@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="es">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Sessions · what-ai-do</title>
+    <title>Sesiones · what-ai-do</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -20,9 +20,9 @@
           <path d="M14 7l3 3" />
         </svg>
         <span class="brand-title">what-ai-do</span>
-        <span id="live-pill" class="live-pill" title="Live update connection">
+        <span id="live-pill" class="live-pill" title="Estado de la conexión en vivo">
           <span class="live-dot"></span>
-          <span id="live-label">Connecting</span>
+          <span id="live-label">Conectando</span>
         </span>
       </div>
     </header>
@@ -30,14 +30,14 @@
     <main class="sessions-page">
       <div class="sessions-head">
         <div class="sessions-title-group">
-          <h1>Sessions</h1>
+          <h1>Sesiones</h1>
           <p id="session-count" class="sessions-count" aria-live="polite"></p>
         </div>
         <button
           id="delete-all-btn"
           class="danger-btn"
           type="button"
-          title="Delete every stored session and interaction"
+          title="Eliminar todas las sesiones e interacciones guardadas"
           disabled
         >
           <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -47,7 +47,7 @@
             <path d="M10 11v5" />
             <path d="M14 11v5" />
           </svg>
-          <span>Delete all</span>
+          <span>Eliminar todo</span>
         </button>
       </div>
 
@@ -58,15 +58,15 @@
       </ol>
 
       <div id="sessions-error" class="sessions-message hidden" role="alert">
-        <p>Couldn't load sessions. Check that the server is still running.</p>
-        <button id="retry-btn" class="primary-btn" type="button">Try again</button>
+        <p>No se pudieron cargar las sesiones. Comprueba que el servidor siga en marcha.</p>
+        <button id="retry-btn" class="primary-btn" type="button">Reintentar</button>
       </div>
 
       <div id="sessions-empty" class="sessions-message hidden">
-        <h2>No sessions yet</h2>
-        <p>Start an agent with the passive bridge and its session appears here as it works:</p>
+        <h2>Aún no hay sesiones</h2>
+        <p>Inicia un agente con el puente pasivo y su sesión aparecerá aquí mientras trabaja:</p>
         <pre><code>WHAT_AI_DO_URL="http://127.0.0.1:4317" pi -e ./adapters/pi-bridge.ts</code></pre>
-        <p>Any MCP client can also connect to <code>/mcp</code>.</p>
+        <p>Cualquier cliente MCP también puede conectarse a <code>/mcp</code>.</p>
       </div>
     </main>
 

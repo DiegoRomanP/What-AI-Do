@@ -58,7 +58,7 @@ export async function httpErrorMessage(res: Response, action: string): Promise<s
   } catch {
     // Non-JSON error bodies still surface the status code below.
   }
-  return `${action} failed (HTTP ${res.status}${detail})`;
+  return `${action} falló (HTTP ${res.status}${detail})`;
 }
 
 let dialogSequence = 0;
@@ -80,7 +80,7 @@ export function confirmDestructiveAction(
           <p class="confirm-dialog-detail" hidden></p>
           <p class="confirm-dialog-error" role="alert" hidden></p>
           <div class="confirm-dialog-actions">
-            <button type="button" class="confirm-cancel-btn" data-action="cancel">Cancel</button>
+            <button type="button" class="confirm-cancel-btn" data-action="cancel">Cancelar</button>
             <button type="button" class="danger-btn confirm-submit-btn" data-action="confirm"></button>
           </div>
         </div>
@@ -161,7 +161,7 @@ export function confirmDestructiveAction(
           const message =
             err instanceof Error && err.message
               ? err.message
-              : "The action could not be completed. Try again.";
+              : "No se pudo completar la acción. Inténtalo de nuevo.";
           errorEl.textContent = message;
           errorEl.hidden = false;
           dialog.setAttribute(

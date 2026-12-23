@@ -1865,3 +1865,261 @@ dialog.confirm-dialog::backdrop {
   font-size: 12.5px;
   line-height: 1.45;
 }
+
+.session-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--surface-solid);
+  border-bottom: 1px solid var(--border);
+}
+
+.session-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.session-header:empty {
+  display: none;
+}
+
+.session-state {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #475569;
+  font-size: 11px;
+}
+
+.session-state.status-failed {
+  background: var(--red-bg);
+  color: var(--red-ink);
+}
+
+.harness-logo {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.session-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.session-bar-row .filter-group {
+  flex-wrap: wrap;
+}
+
+.view-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.view-tabs [role="tab"] {
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  padding: 6px 10px;
+  color: #475569;
+  font: 600 13px var(--font-ui);
+  cursor: pointer;
+}
+
+.view-tabs [role="tab"][aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--ink);
+}
+
+.view-stage {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.activity-panel {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 16px clamp(12px, 3vw, 32px) 48px;
+}
+
+.activity-group {
+  max-width: 920px;
+  margin: 0 auto 20px;
+}
+
+.activity-prompt {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #475569;
+  overflow-wrap: anywhere;
+}
+
+.activity-prompt summary {
+  cursor: pointer;
+}
+
+.activity-prompt-full {
+  white-space: pre-wrap;
+  font-weight: 400;
+}
+
+.activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.activity-row {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid var(--border);
+}
+
+.activity-row.selected {
+  background: var(--accent-soft);
+}
+
+.activity-row.is-error .activity-outcome {
+  color: var(--red-ink);
+  font-weight: 600;
+}
+
+.activity-main {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  padding: 8px 6px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font: 13.5px/1.4 var(--font-ui);
+  text-align: left;
+}
+
+button.activity-main,
+.activity-toggle {
+  cursor: pointer;
+}
+
+button.activity-main:hover,
+.activity-toggle:hover {
+  background: #f1f5f9;
+}
+
+.activity-number {
+  min-width: 44px;
+  font: 600 12px var(--font-mono);
+  color: #475569;
+}
+
+.activity-sentence {
+  flex: 1 1 220px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.activity-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 12px;
+  margin-left: auto;
+  font-size: 12px;
+  color: #475569;
+}
+
+.activity-toggle {
+  min-width: 36px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.activity-branch {
+  margin-left: 22px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border-strong);
+}
+
+.activity-note,
+.activity-empty {
+  margin: 6px 0;
+  font-size: 12.5px;
+  color: #475569;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.activity-empty {
+  text-align: center;
+}
+
+.activity-panel :focus-visible,
+.view-tabs :focus-visible,
+.filter-group :focus-visible,
+.technical-detail summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.technical-detail {
+  margin-top: 14px;
+}
+
+.technical-detail summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.badge .harness-logo {
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+}
+
+.badge.status-running {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+@media (max-width: 720px) {
+  .activity-branch {
+    margin-left: 8px;
+    padding-left: 6px;
+  }
+
+  .activity-number {
+    min-width: 32px;
+  }
+
+  .inspector,
+  .improve-panel {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .session-group .select-control {
+    max-width: 60vw;
+  }
+}

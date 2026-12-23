@@ -2,6 +2,13 @@ import type { DiffHunk, DiffLine, FileEditPayload } from "../../src/graph/types"
 
 export type DiffViewMode = "unified" | "split";
 
+const CHANGE_LABEL: Record<FileEditPayload["changeType"], string> = {
+  create: "nuevo",
+  modify: "modificado",
+  delete: "eliminado",
+  rename: "renombrado",
+};
+
 function escapeHtml(text: string): string {
   return text
     .replace(/&/g, "&amp;")
@@ -87,13 +94,13 @@ export function renderDiffView(
 ): void {
   const notices: string[] = [];
   if (payload.skippedReason === "sensitive") {
-    notices.push("Sensitive file detected — diff content omitted for security.");
+    notices.push("Archivo sensible: el contenido del diff se omite por seguridad.");
   } else if (payload.skippedReason === "binary") {
-    notices.push("Binary file — line diff skipped.");
+    notices.push("Archivo binario: sin diff por líneas.");
   } else if (payload.skippedReason === "too_large") {
-    notices.push("File exceeded 512 KB capture limit — diff skipped.");
+    notices.push("El archivo supera el límite de captura de 512 KB: sin diff.");
   } else if (payload.redacted) {
-    notices.push("Secret-like patterns were automatically redacted as [REDACTED].");
+    notices.push("Los patrones con forma de secreto se ocultaron como [REDACTED].");
   }
 
   const noticeHtml = notices
@@ -103,19 +110,19 @@ export function renderDiffView(
   const toolbarHtml =
     `<div class="diff-toolbar">` +
     `<div class="diff-summary">` +
-    `<span class="badge type-file_edit">${escapeHtml(payload.changeType)}</span>` +
+    `<span class="badge type-file_edit">${escapeHtml(CHANGE_LABEL[payload.changeType] ?? payload.changeType)}</span>` +
     `<span class="stat-add">+${payload.additions}</span>` +
     `<span class="stat-del">−${payload.deletions}</span>` +
     `</div>` +
     `<div class="diff-mode-toggle">` +
-    `<button type="button" class="diff-mode-btn ${mode === "unified" ? "active" : ""}" data-diff-mode="unified">Unified</button>` +
-    `<button type="button" class="diff-mode-btn ${mode === "split" ? "active" : ""}" data-diff-mode="split">Split</button>` +
+    `<button type="button" class="diff-mode-btn ${mode === "unified" ? "active" : ""}" data-diff-mode="unified">Unificado</button>` +
+    `<button type="button" class="diff-mode-btn ${mode === "split" ? "active" : ""}" data-diff-mode="split">Dividido</button>` +
     `</div>` +
     `</div>`;
 
   const bodyHtml =
     payload.diffHunks.length === 0
-      ? `<div class="detail-card"><p class="thought-prose">No textual diff hunks captured for this edit.</p></div>`
+      ? `<div class="detail-card"><p class="thought-prose">No se capturaron bloques de diff para esta edición.</p></div>`
       : mode === "split"
         ? renderSplitTable(payload.diffHunks)
         : renderUnifiedTable(payload.diffHunks);

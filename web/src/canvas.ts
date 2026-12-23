@@ -7,6 +7,9 @@ import type {
   GraphNode,
   PhaseFrame,
 } from "../../src/graph/types";
+import type { ConcreteHarnessId } from "../../src/harness/types";
+import { CATEGORY_LABEL } from "./activity";
+import { harnessLogoUrl, harnessName } from "./harnessLogo";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -60,6 +63,37 @@ function truncateSnippet(text: string, maxLength: number): string {
   const clean = text.replace(/\s+/g, " ").trim();
   if (clean.length <= maxLength) return clean;
   return `${clean.slice(0, maxLength - 1)}…`;
+}
+
+const BRANCH_STATUS_LABEL: Record<GraphBranch["status"], string> = {
+  running: "en curso",
+  ok: "terminado",
+  error: "error",
+};
+
+function wrapTitle(text: string, maxChars: number): string[] {
+  const words = text.replace(/\s+/g, " ").trim().split(" ");
+  let first = "";
+  while (words.length && `${first} ${words[0]}`.trim().length <= maxChars) {
+    first = `${first} ${words.shift()}`.trim();
+  }
+  if (!words.length) return [first];
+  if (!first) return [truncateSnippet(words.join(" "), maxChars)];
+  return [first, truncateSnippet(words.join(" "), maxChars)];
+}
+
+function logoImage(harness: ConcreteHarnessId | undefined, x: number, y: number): SVGImageElement {
+  const image = createSvgEl("image", {
+    x,
+    y,
+    width: 14,
+    height: 14,
+    href: harnessLogoUrl(harness),
+  });
+  const title = createSvgEl("title", {});
+  title.textContent = harnessName(harness);
+  image.appendChild(title);
+  return image;
 }
 
 function roundedRectPath(x: number, y: number, width: number, height: number, radius = 14): string {
@@ -195,6 +229,7 @@ export class GraphCanvas {
   private highlightedNodeIds = new Set<string>();
   private activeFilter: string = "all";
   private collapsedBranches = new Set<string>();
+  private knownBranches = new Set<string>();
   private graphSessionId: string | null = null;
 
   private scale = 1;
@@ -316,7 +351,7 @@ export class GraphCanvas {
       const startedAt = Number(el.getAttribute("data-elapsed-start"));
       if (!Number.isFinite(startedAt)) continue;
       const elapsedSec = Math.max(0, (now - startedAt) / 1000);
-      el.textContent = `en ejecución · ${elapsedSec.toFixed(1)}s`;
+      el.textContent = `en curso · ${elapsedSec.toFixed(1)}s`;
     }
   }
 
@@ -332,13 +367,22 @@ export class GraphCanvas {
       if (node.eventIds.some((id) => targetIds.has(id))) {
         this.highlightedNodeIds.add(node.id);
         matched.push(node);
-        if (node.branchId && this.collapsedBranches.has(node.branchId)) {
-          this.collapsedBranches.delete(node.branchId);
-        }
+        this.expandBranch(node.branchId);
       }
     }
     this.render();
     return matched;
+  }
+
+  private expandBranch(branchId: string | undefined): void {
+    const seen = new Set<string>();
+    let branch = this.graph?.branches.find((b) => b.id === branchId);
+    while (branch && !seen.has(branch.id)) {
+      seen.add(branch.id);
+      this.collapsedBranches.delete(branch.id);
+      const anchor = this.graph?.nodes.find((n) => n.id === branch?.anchorNodeId);
+      branch = this.graph?.branches.find((b) => b.id === anchor?.branchId);
+    }
   }
 
   frameNodes(nodes: GraphNode[]): void {
@@ -385,10 +429,16 @@ export class GraphCanvas {
     const nextSessionId = graph?.session.id ?? null;
     if (nextSessionId !== this.graphSessionId) {
       this.collapsedBranches.clear();
+      this.knownBranches.clear();
       this.highlightedNodeIds.clear();
       this.graphSessionId = nextSessionId;
     }
     this.graph = graph;
+    for (const branch of graph?.branches ?? []) {
+      if (this.knownBranches.has(branch.id)) continue;
+      this.knownBranches.add(branch.id);
+      this.collapsedBranches.add(branch.id);
+    }
     this.render();
     if (autoFit) {
       this.fitToView();
@@ -411,7 +461,7 @@ export class GraphCanvas {
   private matchesFilter(node: GraphNode): boolean {
     if (this.activeFilter === "all") return true;
     if (node.type === "session_start" || node.type === "session_end") return true;
-    return node.type === this.activeFilter;
+    return node.category === this.activeFilter;
   }
 
   render(): void {
@@ -431,16 +481,16 @@ export class GraphCanvas {
       if (this.collapsedBranches.has(branch.id)) collapsedBranchIds.add(branch.id);
     }
     const hiddenNodeIds = new Set<string>();
+    const hiddenBranchIds = new Set<string>();
     for (const branch of this.graph.branches) {
-      if (!collapsedBranchIds.has(branch.id)) continue;
+      if (hiddenNodeIds.has(branch.anchorNodeId)) hiddenBranchIds.add(branch.id);
+      if (!hiddenBranchIds.has(branch.id) && !collapsedBranchIds.has(branch.id)) continue;
       for (const nodeId of branch.nodeIds) hiddenNodeIds.add(nodeId);
-    }
-    for (const node of this.graph.nodes) {
-      if (node.branchId && collapsedBranchIds.has(node.branchId)) hiddenNodeIds.add(node.id);
     }
 
     // 1. Render collapsible subagent branch frames behind phases, edges, and nodes
     for (const branch of this.graph.branches) {
+      if (hiddenBranchIds.has(branch.id)) continue;
       const collapsed = collapsedBranchIds.has(branch.id);
       const palette = BRANCH_COLORS[branch.status] ?? BRANCH_COLORS.ok;
       const frameHeight = collapsed ? 52 : Math.max(52, branch.height);
@@ -450,14 +500,14 @@ export class GraphCanvas {
       const dimmed =
         branchNodes.length > 0
           ? branchNodes.every((n) => !this.matchesFilter(n))
-          : this.activeFilter !== "all" && this.activeFilter !== "subagent";
+          : this.activeFilter !== "all" && this.activeFilter !== "delegate";
 
       const frameGroup = createSvgEl("g", {
         class: `branch-frame${collapsed ? " collapsed" : ""}${dimmed ? " dimmed" : ""}`,
         "data-branch-id": branch.id,
         role: "button",
         tabindex: "0",
-        "aria-label": `${collapsed ? "Expand" : "Collapse"} subagent branch ${branch.agentName}`,
+        "aria-label": `${collapsed ? "Desplegar" : "Plegar"} el subagente ${branch.agentName}`,
         "aria-expanded": String(!collapsed),
       });
 
@@ -474,25 +524,28 @@ export class GraphCanvas {
       );
 
       const actionCount = branch.nodeIds.length;
-      const countLabel = `${actionCount} actions`;
+      const countLabel = `${actionCount} ${actionCount === 1 ? "acción" : "acciones"}`;
+      const harness = branchNodes[0]?.harness;
 
       if (collapsed) {
         const toggleText = createSvgEl("text", {
-          x: branch.x + 16,
+          x: branch.x + 36,
           y: branch.y + 32,
           class: "branch-label",
           fill: palette.stroke,
         });
-        toggleText.textContent = `▸ Subagent · ${branch.agentName} · ${countLabel}`;
+        toggleText.textContent = `▸ Subagente · ${branch.agentName} · ${countLabel}`;
+        frameGroup.appendChild(logoImage(harness, branch.x + 14, branch.y + 20));
         frameGroup.appendChild(toggleText);
       } else {
         const headerText = createSvgEl("text", {
-          x: branch.x + 16,
+          x: branch.x + 36,
           y: branch.y + 22,
           class: "branch-label",
           fill: palette.stroke,
         });
-        headerText.textContent = `▾ SUBAGENT · ${branch.agentName} · ${countLabel}`;
+        headerText.textContent = `▾ Subagente · ${branch.agentName} · ${countLabel}`;
+        frameGroup.appendChild(logoImage(harness, branch.x + 14, branch.y + 10));
         frameGroup.appendChild(headerText);
 
         const taskText = createSvgEl("text", {
@@ -500,10 +553,10 @@ export class GraphCanvas {
           y: branch.y + 40,
           class: "branch-task",
         });
-        taskText.textContent = truncateSnippet(branch.task || "No task description", 60);
+        taskText.textContent = truncateSnippet(branch.task || "Sin encargo registrado", 60);
         frameGroup.appendChild(taskText);
 
-        const pillWidth = 74;
+        const pillWidth = 82;
         frameGroup.appendChild(
           createSvgEl("rect", {
             x: branch.x + branch.width - pillWidth - 14,
@@ -521,7 +574,7 @@ export class GraphCanvas {
           fill: "#ffffff",
           "text-anchor": "middle",
         });
-        pillText.textContent = branch.status;
+        pillText.textContent = BRANCH_STATUS_LABEL[branch.status];
         frameGroup.appendChild(pillText);
       }
 
@@ -636,7 +689,7 @@ export class GraphCanvas {
         ...(node.state ? { "data-node-state": node.state } : {}),
         role: "button",
         tabindex: "0",
-        "aria-label": `Step ${node.stepNumber}: ${node.title}${isRunning ? " (en ejecución)" : isInterrupted ? " (interrupted)" : ""}`,
+        "aria-label": `Acción ${node.number ?? node.stepNumber}: ${node.title}${isRunning ? " (en curso)" : isInterrupted ? " (interrumpida)" : ""}`,
       });
 
       const hitGroup = createSvgEl("g", { class: "node-hit" });
@@ -690,14 +743,19 @@ export class GraphCanvas {
         );
       }
 
-      // Step number label
+      const isBoundary = node.type === "session_start" || node.type === "session_end";
       const stepText = createSvgEl("text", {
-        x: node.type === "session_start" || node.type === "session_end" ? node.x + node.width / 2 : node.x + 14,
-        y: node.type === "session_start" || node.type === "session_end" ? node.y + 18 : node.y + 23,
+        x: isBoundary ? node.x + node.width / 2 : node.x + 32,
+        y: isBoundary ? node.y + 18 : node.y + 23,
         class: "node-step-label",
-        "text-anchor": node.type === "session_start" || node.type === "session_end" ? "middle" : "start",
+        "text-anchor": isBoundary ? "middle" : "start",
       });
-      stepText.textContent = `#${node.stepNumber} · ${node.type.replace("_", " ")}`;
+      stepText.textContent = isBoundary
+        ? node.type === "session_start"
+          ? "inicio"
+          : "fin"
+        : `${node.number ?? node.stepNumber} · ${CATEGORY_LABEL[node.category ?? "other"]}`;
+      if (!isBoundary) hitGroup.appendChild(logoImage(node.harness, node.x + 13, node.y + 12));
       hitGroup.appendChild(stepText);
 
       if (isRunning) {
@@ -709,7 +767,7 @@ export class GraphCanvas {
           "data-elapsed-start": String(node.timestamp),
         });
         const elapsedSec = Math.max(0, (Date.now() - node.timestamp) / 1000);
-        runningText.textContent = `en ejecución · ${elapsedSec.toFixed(1)}s`;
+        runningText.textContent = `en curso · ${elapsedSec.toFixed(1)}s`;
         hitGroup.appendChild(runningText);
       } else if (isInterrupted) {
         const intText = createSvgEl("text", {
@@ -718,7 +776,7 @@ export class GraphCanvas {
           class: "node-interrupted-label",
           "text-anchor": "end",
         });
-        intText.textContent = "interrupted";
+        intText.textContent = "interrumpida";
         hitGroup.appendChild(intText);
       }
 
@@ -747,21 +805,26 @@ export class GraphCanvas {
         hitGroup.appendChild(badgeText);
       }
 
-      // Main title
-      const titleEl = createSvgEl("text", {
-        x: node.type === "session_start" || node.type === "session_end" ? node.x + node.width / 2 : node.x + 14,
-        y: node.type === "session_start" || node.type === "session_end" ? node.y + 40 : node.y + 52,
-        class: "node-title-text",
-        "text-anchor": node.type === "session_start" || node.type === "session_end" ? "middle" : "start",
+      const lines = wrapTitle(node.title, Math.floor((node.width - 28) / 7.4));
+      lines.forEach((line, index) => {
+        const titleEl = createSvgEl("text", {
+          x: isBoundary ? node.x + node.width / 2 : node.x + 14,
+          y: node.y + (isBoundary ? 40 : lines.length > 1 ? 44 : 52) + index * 16,
+          class: "node-title-text",
+          "text-anchor": isBoundary ? "middle" : "start",
+        });
+        titleEl.textContent = line;
+        hitGroup.appendChild(titleEl);
       });
-      titleEl.textContent = node.title;
-      hitGroup.appendChild(titleEl);
+      const tooltip = createSvgEl("title", {});
+      tooltip.textContent = node.title;
+      hitGroup.appendChild(tooltip);
 
       // Subtitle / stats line
       if (node.subtitle) {
         const subEl = createSvgEl("text", {
           x: node.type === "session_start" || node.type === "session_end" ? node.x + node.width / 2 : node.x + 14,
-          y: node.type === "session_start" || node.type === "session_end" ? node.y + 55 : node.y + 74,
+          y: isBoundary ? node.y + 55 : node.y + 76,
           class: "node-sub-text",
           "text-anchor": node.type === "session_start" || node.type === "session_end" ? "middle" : "start",
         });

@@ -39,6 +39,41 @@ export function buildImplementationPrompt(proposal: ProposalRecord): string {
   ].join("\n");
 }
 
+const SEVERITY_LABEL: Record<FrictionFinding["severity"], string> = {
+  high: "alta",
+  medium: "media",
+  low: "baja",
+};
+
+const CATEGORY_LABEL: Record<FrictionFinding["category"], string> = {
+  command_retry: "reintento de comando",
+  edit_thrash: "reediciones",
+  redundant_read: "lectura redundante",
+  slow_step: "paso lento",
+  tool_error: "error de herramienta",
+  subagent_friction: "fricción de subagente",
+  missing_verification: "falta verificación",
+  sensitive_touch: "archivo sensible",
+};
+
+const PROPOSAL_STATUS_LABEL: Record<ProposalStatus, string> = {
+  proposed: "propuesta",
+  approved: "aprobada",
+  rejected: "rechazada",
+  applied: "aplicada",
+  verified: "verificada",
+};
+
+const CHANGE_ACTION_LABEL: Record<ProposalRecord["changes"][number]["action"], string> = {
+  create: "crear",
+  modify: "modificar",
+  delete: "eliminar",
+};
+
+function plural(count: number, word: string): string {
+  return `${count} ${count === 1 ? word : `${word}s`}`;
+}
+
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   className?: string,
@@ -134,37 +169,37 @@ export class ImproveDrawer {
 
     const header = el("div", "improve-header");
     const titleWrap = el("div", "improve-title-wrap");
-    const title = el("h2", "improve-title", "Improve");
+    const title = el("h2", "improve-title", "Mejorar");
     title.id = "improve-title";
-    const subtitle = el("p", "improve-subtitle", "Evidence-backed findings & proposals");
+    const subtitle = el("p", "improve-subtitle", "Hallazgos y propuestas basados en evidencia");
     titleWrap.append(title, subtitle);
 
     const actions = el("div", "improve-header-actions");
     const refreshBtn = el("button", "icon-btn", "↻");
     refreshBtn.type = "button";
-    refreshBtn.title = "Refresh analysis and proposals";
-    refreshBtn.setAttribute("aria-label", "Refresh analysis and proposals");
+    refreshBtn.title = "Actualizar análisis y propuestas";
+    refreshBtn.setAttribute("aria-label", "Actualizar análisis y propuestas");
     refreshBtn.addEventListener("click", () => void this.refresh());
 
     const closeBtn = el("button", "icon-btn", "✕");
     closeBtn.type = "button";
-    closeBtn.title = "Close (Esc)";
-    closeBtn.setAttribute("aria-label", "Close Improve panel");
+    closeBtn.title = "Cerrar (Esc)";
+    closeBtn.setAttribute("aria-label", "Cerrar el panel Mejorar");
     closeBtn.addEventListener("click", () => this.close());
     actions.append(refreshBtn, closeBtn);
     header.append(titleWrap, actions);
 
     const tablist = el("div", "improve-tabs");
     tablist.setAttribute("role", "tablist");
-    tablist.setAttribute("aria-label", "Improve sections");
+    tablist.setAttribute("aria-label", "Secciones de Mejorar");
 
-    this.findingsTabBtn = el("button", "improve-tab", "Findings");
+    this.findingsTabBtn = el("button", "improve-tab", "Hallazgos");
     this.findingsTabBtn.type = "button";
     this.findingsTabBtn.id = "improve-tab-findings";
     this.findingsTabBtn.setAttribute("role", "tab");
     this.findingsTabBtn.setAttribute("aria-controls", "improve-panel-findings");
 
-    this.proposalsTabBtn = el("button", "improve-tab", "Proposals");
+    this.proposalsTabBtn = el("button", "improve-tab", "Propuestas");
     this.proposalsTabBtn.type = "button";
     this.proposalsTabBtn.id = "improve-tab-proposals";
     this.proposalsTabBtn.setAttribute("role", "tab");
@@ -294,14 +329,14 @@ export class ImproveDrawer {
       if (reqId !== this.analysisRequestId) return;
       if (!res.ok) {
         this.lastAnalysis = null;
-        this.lastAnalysisError = await httpErrorMessage(res, "Loading findings");
+        this.lastAnalysisError = await httpErrorMessage(res, "Cargar los hallazgos");
       } else {
         this.lastAnalysis = (await res.json()) as ProcessAnalysisReport;
       }
     } catch {
       if (reqId !== this.analysisRequestId) return;
       this.lastAnalysis = null;
-      this.lastAnalysisError = "Couldn't reach the server to load session findings.";
+      this.lastAnalysisError = "No se pudo contactar con el servidor para cargar los hallazgos.";
     } finally {
       if (reqId === this.analysisRequestId) {
         this.analysisLoading = false;
@@ -329,7 +364,7 @@ export class ImproveDrawer {
         this.proposalsUnsupported = true;
       } else if (!res.ok) {
         this.lastProposals = [];
-        this.lastProposalsError = await httpErrorMessage(res, "Loading proposals");
+        this.lastProposalsError = await httpErrorMessage(res, "Cargar las propuestas");
       } else {
         const body = (await res.json()) as { proposals?: ProposalRecord[] } | ProposalRecord[];
         this.lastProposals = Array.isArray(body) ? body : (body.proposals ?? []);
@@ -337,7 +372,7 @@ export class ImproveDrawer {
     } catch {
       if (reqId !== this.proposalsRequestId) return;
       this.lastProposals = [];
-      this.lastProposalsError = "Couldn't reach the server to load proposals.";
+      this.lastProposalsError = "No se pudo contactar con el servidor para cargar las propuestas.";
     } finally {
       if (reqId === this.proposalsRequestId) {
         this.proposalsLoading = false;
@@ -353,11 +388,11 @@ export class ImproveDrawer {
     if (!sessionId) {
       const empty = el("div", "improve-empty");
       empty.append(
-        el("h3", "improve-empty-title", "No session selected"),
+        el("h3", "improve-empty-title", "Ninguna sesión seleccionada"),
         el(
           "p",
           "improve-empty-text",
-          "Select a trace session from the toolbar to inspect friction findings and highlight related nodes in the graph.",
+          "Elige una sesión en la barra superior para revisar sus puntos de fricción y resaltar los nodos relacionados en el grafo.",
         ),
       );
       this.findingsPanel.append(empty);
@@ -365,21 +400,21 @@ export class ImproveDrawer {
     }
 
     const actionBar = el("div", "improve-action-bar");
-    const proposeBtn = el("button", "primary-btn improve-propose-btn", "Propose improvement");
+    const proposeBtn = el("button", "primary-btn improve-propose-btn", "Proponer mejora");
     proposeBtn.type = "button";
     proposeBtn.addEventListener("click", async () => {
       const prompt = buildProposePrompt(sessionId, workspaceRoot || ".");
       const ok = await copyText(prompt);
       if (ok) {
-        showToast("Improvement prompt copied. Paste it into any MCP agent.", "info");
+        showToast("Prompt de mejora copiado. Pégalo en cualquier agente con MCP.", "info");
       } else {
-        showToast("Couldn't copy prompt to clipboard.", "error");
+        showToast("No se pudo copiar el prompt al portapapeles.", "error");
       }
     });
     actionBar.append(proposeBtn);
 
     if (this.activeFindingId) {
-      const clearBtn = el("button", "improve-link-btn", "Clear highlight");
+      const clearBtn = el("button", "improve-link-btn", "Quitar resaltado");
       clearBtn.type = "button";
       clearBtn.addEventListener("click", () => {
         this.activeFindingId = null;
@@ -392,7 +427,7 @@ export class ImproveDrawer {
     this.findingsPanel.append(actionBar);
 
     if (this.analysisLoading) {
-      this.findingsPanel.append(el("p", "improve-state-text", "Analyzing session trace…"));
+      this.findingsPanel.append(el("p", "improve-state-text", "Analizando la traza…"));
       return;
     }
 
@@ -409,10 +444,10 @@ export class ImproveDrawer {
 
     const metricsRow = el("div", "improve-metrics-row");
     const metricItems: Array<[string, string]> = [
-      ["Errors", String(report.metrics.errorCount)],
-      ["Retries", String(report.metrics.retryLoops)],
-      ["Thrash", String(report.metrics.editThrashFiles)],
-      ["Slow", String(report.metrics.slowSteps)],
+      ["Errores", String(report.metrics.errorCount)],
+      ["Reintentos", String(report.metrics.retryLoops)],
+      ["Reediciones", String(report.metrics.editThrashFiles)],
+      ["Lentos", String(report.metrics.slowSteps)],
     ];
     for (const [label, value] of metricItems) {
       const chip = el("div", "improve-metric-chip");
@@ -428,11 +463,11 @@ export class ImproveDrawer {
     if (findings.length === 0) {
       const empty = el("div", "improve-empty");
       empty.append(
-        el("h3", "improve-empty-title", "No friction findings yet"),
+        el("h3", "improve-empty-title", "Sin fricciones por ahora"),
         el(
           "p",
           "improve-empty-text",
-          "This trace looks clean so far. Click \"Propose improvement\" above to ask your MCP agent to review the codebase directly.",
+          "La traza se ve limpia. Pulsa «Proponer mejora» para que tu agente MCP revise el código directamente.",
         ),
       );
       this.findingsPanel.append(empty);
@@ -449,20 +484,20 @@ export class ImproveDrawer {
 
       const top = el("div", "improve-card-badges");
       top.append(
-        el("span", `badge severity-${finding.severity}`, finding.severity),
-        el("span", "badge", finding.category.replace(/_/g, " ")),
+        el("span", `badge severity-${finding.severity}`, SEVERITY_LABEL[finding.severity]),
+        el("span", "badge", CATEGORY_LABEL[finding.category] ?? finding.category),
       );
 
       const title = el("span", "improve-card-title", finding.title);
       const cause = el("span", "improve-card-text", finding.rootCause);
 
       const evCount = finding.evidence.eventIds.length;
-      const metaParts = [`${evCount} ${evCount === 1 ? "event" : "events"}`];
+      const metaParts = [plural(evCount, "evento")];
       if (finding.evidence.paths.length > 0) {
-        metaParts.push(`${finding.evidence.paths.length} ${finding.evidence.paths.length === 1 ? "file" : "files"}`);
+        metaParts.push(plural(finding.evidence.paths.length, "archivo"));
       }
       if (finding.evidence.commands.length > 0) {
-        metaParts.push(`${finding.evidence.commands.length} ${finding.evidence.commands.length === 1 ? "cmd" : "cmds"}`);
+        metaParts.push(plural(finding.evidence.commands.length, "comando"));
       }
       const meta = el("span", "improve-card-meta", metaParts.join(" · "));
 
@@ -477,7 +512,7 @@ export class ImproveDrawer {
         this.activeFindingId = finding.id;
         const matched = this.callbacks.onHighlightEvents(finding.evidence.eventIds);
         if (matched.length === 0) {
-          showToast("No matching nodes found on the current graph for this finding.", "info");
+          showToast("No hay nodos del grafo que correspondan a este hallazgo.", "info");
         }
         this.renderFindings();
       });
@@ -492,7 +527,7 @@ export class ImproveDrawer {
     this.proposalsPanel.replaceChildren();
 
     if (this.proposalsLoading) {
-      this.proposalsPanel.append(el("p", "improve-state-text", "Loading proposals…"));
+      this.proposalsPanel.append(el("p", "improve-state-text", "Cargando propuestas…"));
       return;
     }
 
@@ -507,11 +542,11 @@ export class ImproveDrawer {
     if (this.proposalsUnsupported) {
       const empty = el("div", "improve-empty");
       empty.append(
-        el("h3", "improve-empty-title", "Proposals endpoint unavailable"),
+        el("h3", "improve-empty-title", "Propuestas no disponibles"),
         el(
           "p",
           "improve-empty-text",
-          "This server version does not expose /api/proposals yet. Run the updated backend to review, approve, and reject agent proposals here.",
+          "Esta versión del servidor no expone /api/proposals. Usa el servidor actualizado para revisar, aprobar y rechazar propuestas.",
         ),
       );
       this.proposalsPanel.append(empty);
@@ -521,11 +556,11 @@ export class ImproveDrawer {
     if (this.lastProposals.length === 0) {
       const empty = el("div", "improve-empty");
       empty.append(
-        el("h3", "improve-empty-title", "No proposals yet"),
+        el("h3", "improve-empty-title", "Sin propuestas"),
         el(
           "p",
           "improve-empty-text",
-          "Switch to the Findings tab, click \"Propose improvement\", and paste the prompt into your MCP agent to create an evidence-backed proposal.",
+          "En la pestaña Hallazgos, pulsa «Proponer mejora» y pega el prompt en tu agente MCP para crear una propuesta basada en evidencia.",
         ),
       );
       this.proposalsPanel.append(empty);
@@ -545,27 +580,27 @@ export class ImproveDrawer {
 
     const top = el("div", "improve-card-badges");
     top.append(
-      el("span", `badge proposal-status-${proposal.status}`, proposal.status),
-      el("span", "badge proposal-effort", `Effort ${proposal.effort}`),
+      el("span", `badge proposal-status-${proposal.status}`, PROPOSAL_STATUS_LABEL[proposal.status]),
+      el("span", "badge proposal-effort", `Esfuerzo ${proposal.effort}`),
     );
     card.append(top, el("h3", "improve-proposal-title", proposal.title));
 
     const problemSection = el("div", "improve-section");
     problemSection.append(
-      el("h4", "section-heading", "Problem"),
+      el("h4", "section-heading", "Problema"),
       el("p", "improve-card-text", proposal.problem),
     );
     card.append(problemSection);
 
     const rootSection = el("div", "improve-section");
     rootSection.append(
-      el("h4", "section-heading", "Root cause"),
+      el("h4", "section-heading", "Causa raíz"),
       el("p", "improve-card-text", proposal.rootCause),
     );
     card.append(rootSection);
 
     const evSection = el("div", "improve-section");
-    evSection.append(el("h4", "section-heading", "Evidence"));
+    evSection.append(el("h4", "section-heading", "Evidencia"));
     const evList = el("div", "improve-evidence-list");
     proposal.evidence.forEach((ev, idx) => {
       const key = `${proposal.id}:${idx}`;
@@ -574,7 +609,7 @@ export class ImproveDrawer {
       btn.type = "button";
       btn.setAttribute("aria-pressed", String(isSelected));
       const count = ev.eventIds.length;
-      const label = `${ev.note} (${count} ${count === 1 ? "event" : "events"})`;
+      const label = `${ev.note} (${plural(count, "evento")})`;
       btn.textContent = label;
       btn.addEventListener("click", () => {
         if (this.activeEvidenceKey === key) {
@@ -586,7 +621,7 @@ export class ImproveDrawer {
         this.activeEvidenceKey = key;
         const matched = this.callbacks.onHighlightEvents(ev.eventIds);
         if (matched.length === 0) {
-          showToast("Linked evidence events belong to another session or aren't visible.", "info");
+          showToast("Los eventos de evidencia son de otra sesión o no están visibles.", "info");
         }
         this.renderProposals();
       });
@@ -596,12 +631,12 @@ export class ImproveDrawer {
     card.append(evSection);
 
     const changesSection = el("div", "improve-section");
-    changesSection.append(el("h4", "section-heading", "Changes"));
+    changesSection.append(el("h4", "section-heading", "Cambios"));
     const changeList = el("ul", "improve-bullet-list");
     for (const change of proposal.changes) {
       const li = el("li", "improve-change-item");
       li.append(
-        el("span", `badge change-action-${change.action}`, change.action),
+        el("span", `badge change-action-${change.action}`, CHANGE_ACTION_LABEL[change.action]),
         el("code", "improve-file-code", change.file),
         el("span", "improve-change-desc", change.description),
       );
@@ -611,7 +646,7 @@ export class ImproveDrawer {
     card.append(changesSection);
 
     const accSection = el("div", "improve-section");
-    accSection.append(el("h4", "section-heading", "Acceptance criteria"));
+    accSection.append(el("h4", "section-heading", "Criterios de aceptación"));
     const accList = el("ul", "improve-bullet-list");
     for (const item of proposal.acceptance) {
       accList.append(el("li", "", item));
@@ -621,7 +656,7 @@ export class ImproveDrawer {
 
     if (proposal.risks.length > 0) {
       const risksSection = el("div", "improve-section");
-      risksSection.append(el("h4", "section-heading", "Risks"));
+      risksSection.append(el("h4", "section-heading", "Riesgos"));
       const riskList = el("ul", "improve-bullet-list");
       for (const risk of proposal.risks) {
         riskList.append(el("li", "", risk));
@@ -632,7 +667,7 @@ export class ImproveDrawer {
 
     if (proposal.metricDelta && Object.keys(proposal.metricDelta).length > 0) {
       const deltaSection = el("div", "improve-section");
-      deltaSection.append(el("h4", "section-heading", "Metric delta"));
+      deltaSection.append(el("h4", "section-heading", "Cambio en métricas"));
       const deltaGrid = el("div", "improve-delta-grid");
       for (const [metric, delta] of Object.entries(proposal.metricDelta)) {
         const pill = el("div", "improve-delta-pill");
@@ -651,28 +686,28 @@ export class ImproveDrawer {
 
     const footer = el("div", "improve-proposal-actions");
     if (statusCanApprove(proposal.status)) {
-      const approveBtn = el("button", "primary-btn", "Approve");
+      const approveBtn = el("button", "primary-btn", "Aprobar");
       approveBtn.type = "button";
       approveBtn.addEventListener("click", () => this.confirmTransition(proposal, "approved"));
       footer.append(approveBtn);
     }
 
     if (statusCanReject(proposal.status)) {
-      const rejectBtn = el("button", "danger-btn", "Reject");
+      const rejectBtn = el("button", "danger-btn", "Rechazar");
       rejectBtn.type = "button";
       rejectBtn.addEventListener("click", () => this.confirmTransition(proposal, "rejected"));
       footer.append(rejectBtn);
     }
 
     if (proposal.status === "approved") {
-      const copyBtn = el("button", "confirm-cancel-btn", "Copy implementation prompt");
+      const copyBtn = el("button", "confirm-cancel-btn", "Copiar prompt de implementación");
       copyBtn.type = "button";
       copyBtn.addEventListener("click", async () => {
         const ok = await copyText(buildImplementationPrompt(proposal));
         if (ok) {
-          showToast("Implementation prompt copied.", "info");
+          showToast("Prompt de implementación copiado.", "info");
         } else {
-          showToast("Couldn't copy prompt to clipboard.", "error");
+          showToast("No se pudo copiar el prompt al portapapeles.", "error");
         }
       });
       footer.append(copyBtn);
@@ -688,13 +723,13 @@ export class ImproveDrawer {
   private confirmTransition(proposal: ProposalRecord, nextStatus: "approved" | "rejected"): void {
     const isApprove = nextStatus === "approved";
     void confirmDestructiveAction({
-      title: isApprove ? "Approve this proposal?" : "Reject this proposal?",
+      title: isApprove ? "¿Aprobar esta propuesta?" : "¿Rechazar esta propuesta?",
       description: isApprove
-        ? `Mark "${proposal.title}" as approved so an agent can implement its planned changes.`
-        : `Reject "${proposal.title}". Rejected proposals remain visible for history and cannot be re-opened.`,
-      detail: `${proposal.id} · ${proposal.changes.length} ${proposal.changes.length === 1 ? "file" : "files"} · Effort ${proposal.effort}`,
-      confirmLabel: isApprove ? "Approve proposal" : "Reject proposal",
-      busyLabel: isApprove ? "Approving…" : "Rejecting…",
+        ? `Marca «${proposal.title}» como aprobada para que un agente aplique los cambios previstos.`
+        : `Rechaza «${proposal.title}». Las propuestas rechazadas se conservan en el historial y no se pueden reabrir.`,
+      detail: `${proposal.id} · ${plural(proposal.changes.length, "archivo")} · Esfuerzo ${proposal.effort}`,
+      confirmLabel: isApprove ? "Aprobar propuesta" : "Rechazar propuesta",
+      busyLabel: isApprove ? "Aprobando…" : "Rechazando…",
       onConfirm: async () => {
         let res: Response;
         try {
@@ -704,13 +739,13 @@ export class ImproveDrawer {
             body: JSON.stringify({ status: nextStatus }),
           });
         } catch {
-          throw new Error("Couldn't reach the server to update the proposal.");
+          throw new Error("No se pudo contactar con el servidor para actualizar la propuesta.");
         }
         if (!res.ok) {
-          throw new Error(await httpErrorMessage(res, isApprove ? "Approving proposal" : "Rejecting proposal"));
+          throw new Error(await httpErrorMessage(res, isApprove ? "Aprobar la propuesta" : "Rechazar la propuesta"));
         }
         showToast(
-          isApprove ? `Approved "${proposal.title}".` : `Rejected "${proposal.title}".`,
+          isApprove ? `Propuesta «${proposal.title}» aprobada.` : `Propuesta «${proposal.title}» rechazada.`,
           "info",
         );
         await this.loadProposals();
